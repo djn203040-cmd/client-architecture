@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
   }
 
   const buffer = Buffer.from(await file.arrayBuffer());
-  const newUrl = await resizeAndUploadAvatar(buffer, user.id, adminClient).catch((err) =>
+  const newUrl = await resizeAndUploadAvatar(buffer, user.id, adminClient, file.type).catch((err) =>
     NextResponse.json({ error: String(err) }, { status: 500 }),
   );
   if (newUrl instanceof NextResponse) return newUrl;

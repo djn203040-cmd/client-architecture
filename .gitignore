@@ -65,3 +65,8 @@ supabase/.temp/
 
 # Local Supabase CLI branch state (per-machine, never shared)
 supabase/.branches/
+
+# Cloudflare Workers (OpenNext build output, wrangler state, local secrets)
+.open-next/
+.wrangler/
+.dev.vars

@@ -13,7 +13,10 @@
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:e2e": "playwright test",
     "size": "size-limit",
-    "audit:types": "bash ../../scripts/audit-types.sh"
+    "audit:types": "bash ../../scripts/audit-types.sh",
+    "cf:build": "opennextjs-cloudflare build",
+    "cf:preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
+    "cf:deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy"
   },
   "dependencies": {
     "@calcom/embed-react": "^1.5.3",
@@ -35,20 +38,21 @@
     "googleapis": "171.4.0",
     "inngest": "4.13.0",
     "lucide-react": "^1.24.0",
-    "next": "16.2.12",
+    "next": "16.5.2",
     "radix-ui": "^1.6.7",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "resend": "^6.17.1",
-    "sharp": "^0.35.3",
+    "sharp": "^0.35.6",
     "sonner": "2.0.7",
     "svix": "^1.99.1",
     "tailwind-merge": "^3.5.0",
     "thinking-orbs": "^0.3.2",
     "twilio": "^6.0.2",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
+    "@opennextjs/cloudflare": "1.21.0",
     "@playwright/test": "1.62.0",
     "@tailwindcss/postcss": "4.3.3",
     "@types/node": "26.1.2",
@@ -60,12 +64,13 @@
     "@vitest/ui": "4.1.10",
     "autoprefixer": "10.5.4",
     "eslint": "9.16.0",
-    "eslint-config-next": "16.2.12",
+    "eslint-config-next": "16.5.2",
     "happy-dom": "20.11.1",
     "postcss": "8.5.26",
     "tailwindcss": "4.3.3",
     "typescript": "6.0.3",
     "vite": "8.2.0",
-    "vitest": "4.1.10"
+    "vitest": "4.1.10",
+    "wrangler": "4.172.1"
   }
 }
