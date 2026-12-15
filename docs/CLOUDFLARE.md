@@ -192,7 +192,9 @@ provider is pointed at theclientarchitecture.com.
 - Headless Chromium at 1440 and 390: no console errors, login form hydrated;
   screenshots in `review/cloudflare/` (local, not committed).
 - Expected until secrets: `/api/health` 503, `/api/inngest` 500, `/api/cron/*` 500.
-- Type check, lint and unit tests pass; OSV audit (Security workflow) passes.
+- Type check, lint (0 errors), unit (367 passed), integration against a local
+  Supabase (119 passed) and e2e chromium (72 passed, 1 flaky retry) pass.
+- Security workflow run on this branch is green, including the OSV audit job.
 
 ## Open
 
