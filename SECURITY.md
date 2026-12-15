@@ -54,7 +54,7 @@ events:
 - Departure of a person with operator access
 - Annually, regardless of incident
 
-Order: rotate at provider → update Vercel env var → redeploy → confirm
+Order: rotate at provider → update the Worker secret (`bash scripts/cf-secrets.sh --only NAME`, see docs/CLOUDFLARE.md) → redeploy → confirm
 healthcheck → revoke the old key at provider.
 
 | Provider | Rotation steps |

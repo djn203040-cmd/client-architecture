@@ -22,7 +22,7 @@ Call transcript ─▶ Lead timeline ─▶ Voice model of the coach ─▶ Draf
 |---|---|---|
 | Web app | Next.js 16 (App Router), TypeScript strict, Tailwind v4, shadcn/ui | One app for onboarding, review queue and realtime calls view |
 | Database | Supabase: Postgres, Auth, Row Level Security, Vault, Realtime | Every table is scoped by `coach_id`; secrets live in Vault, not in tables |
-| Jobs | Inngest durable functions, triggered by Vercel Cron | Retries and per coach steps without a separate worker |
+| Jobs | Inngest durable functions, triggered by Cloudflare Worker crons | Retries and per coach steps without a separate worker |
 | AI | Claude (Sonnet and Haiku), server side only, through `packages/ai-engine` | Context assembly, guardrails, token counting, cost tracking and tracing in one place |
 | Sending | Gmail API, sending as the coach | Deliverability and trust |
 | Integrations | Cal.com, Calendly and other calendars, Meta Graph API, Slack, Resend | Meet coaches in the tools they already use |
