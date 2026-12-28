@@ -1,5 +1,6 @@
 import { inngest } from "@/inngest/client";
 import { adminClient } from "@/lib/supabase/admin";
+import { cancelActiveSequencesForLead } from "@/lib/sequences/cancel-active";
 import { LEAD_CALL_BOOKED } from "@client/shared/constants/events";
 
 /**
@@ -28,27 +29,10 @@ export async function stopSequencesForBooking(
   coachId: string,
   leadId: string,
 ): Promise<BookingStopResult> {
-  const { data: sequences } = await adminClient
-    .from("sequences")
-    .update({ status: "cancelled" })
-    .eq("coach_id", coachId)
-    .eq("lead_id", leadId)
-    .eq("status", "active")
-    .select("id");
-
-  const sequenceIds = (sequences ?? []).map((s) => s.id as string);
+  const { sequenceIds, cancelledDrafts } = await cancelActiveSequencesForLead(coachId, leadId);
   if (sequenceIds.length === 0) {
     return { cancelledSequences: 0, cancelledDrafts: 0 };
   }
-
-  const { data: drafts } = await adminClient
-    .from("drafts")
-    .update({ status: "cancelled" })
-    .eq("coach_id", coachId)
-    .eq("lead_id", leadId)
-    .in("sequence_id", sequenceIds)
-    .in("status", ["pending", "approved"])
-    .select("id");
 
   // The lead now has a call booked, not a running sequence.
   await adminClient
@@ -66,7 +50,7 @@ export async function stopSequencesForBooking(
     triggered_by: "system",
   });
 
-  return { cancelledSequences: sequenceIds.length, cancelledDrafts: (drafts ?? []).length };
+  return { cancelledSequences: sequenceIds.length, cancelledDrafts };
 }
 
 export async function sequenceStopOnBookingHandler({

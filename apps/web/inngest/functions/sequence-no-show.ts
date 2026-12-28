@@ -188,9 +188,29 @@ export const sequenceNoShow = inngest.createFunction(
       );
     }
 
-    await step.run("auto-close-lead", async () => {
-      await adminClient.from("leads").update({ status: "lost" }).eq("id", leadId);
-      await adminClient.from("sequences").update({ status: "completed" }).eq("id", sequenceId);
+    // G-015: close only this sequence, and only while it is still active (a
+    // coach action, a booking or a newer sequence may have ended it), and mark
+    // the lead lost only while it is still in_sequence, so a converted lead
+    // keeps its status.
+    const closed = await step.run("auto-close-lead", async () => {
+      const { data: completedSeq } = await adminClient
+        .from("sequences")
+        .update({ status: "completed" })
+        .eq("id", sequenceId)
+        .eq("coach_id", coachId)
+        .eq("status", "active")
+        .select("id");
+      if (!completedSeq || completedSeq.length === 0) return false;
+
+      const { data: lostLead } = await adminClient
+        .from("leads")
+        .update({ status: "lost" })
+        .eq("id", leadId)
+        .eq("coach_id", coachId)
+        .eq("status", "in_sequence")
+        .select("id");
+      if (!lostLead || lostLead.length === 0) return false;
+
       await adminClient.from("lead_events").insert({
         lead_id: leadId,
         coach_id: coachId,
@@ -198,8 +218,9 @@ export const sequenceNoShow = inngest.createFunction(
         payload: { to: "lost", reason: "sequence_exhausted" },
         triggered_by: "system",
       });
+      return true;
     });
 
-    return { completed: true };
+    return { completed: true, leadClosed: closed };
   }
 );

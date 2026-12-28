@@ -179,3 +179,53 @@ describe("call completed sequence, G-014 booking", () => {
     expect((callCompleted.opts.cancelOn ?? []).length).toBeLessThanOrEqual(5);
   });
 });
+
+describe.each([
+  ["call completed", callCompleted],
+  ["no-show", noShow],
+])("%s sequence, G-015 auto close", (_label, fn) => {
+  const lostWrites = () =>
+    ops.filter(
+      (o) =>
+        (o.table === "leads" && o.op === "update" && (o.payload as { status?: string }).status === "lost") ||
+        (o.table === "lead_events" &&
+          o.op === "insert" &&
+          (o.payload as { payload?: { to?: string } }).payload?.to === "lost"),
+    );
+
+  beforeEach(() => {
+    mockGen.mockResolvedValue({ ok: false, reason: "ai_error" });
+  });
+
+  it("closes a lead still in the sequence as lost", async () => {
+    await run(fn, makeStep());
+    expect(lostWrites()).toHaveLength(2);
+  });
+
+  it("never marks a converted lead lost", async () => {
+    // The sequence step sets in_sequence at the start; the coach converts later.
+    // Simulate by making every leads update guarded on in_sequence miss.
+    state.leadStatus = "converted";
+    await run(fn, makeStep());
+    const leadUpdates = ops.filter(
+      (o) => o.table === "leads" && o.op === "update" && (o.payload as { status?: string }).status === "lost",
+    );
+    for (const u of leadUpdates) {
+      expect(u.filters).toContainEqual(["status", "in_sequence"]);
+      expect(u.filters).toContainEqual(["coach_id", "c1"]);
+    }
+    const lostEvents = ops.filter(
+      (o) =>
+        o.table === "lead_events" &&
+        o.op === "insert" &&
+        (o.payload as { payload?: { to?: string } }).payload?.to === "lost",
+    );
+    expect(lostEvents).toHaveLength(0);
+  });
+
+  it("does not touch the lead when the sequence is no longer active", async () => {
+    state.sequenceStatus = "cancelled";
+    await run(fn, makeStep());
+    expect(lostWrites()).toHaveLength(0);
+  });
+});
