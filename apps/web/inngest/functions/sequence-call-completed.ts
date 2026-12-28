@@ -1,6 +1,7 @@
 import { inngest } from "@/inngest/client";
 import { adminClient } from "@/lib/supabase/admin";
 import {
+  LEAD_CALL_BOOKED,
   LEAD_CALL_COMPLETED,
   LEAD_REPLIED,
   LEAD_UNSUBSCRIBED,
@@ -26,6 +27,11 @@ export const sequenceCallCompleted = inngest.createFunction(
     cancelOn: [
       {
         event: LEAD_REPLIED,
+        if: "async.data.leadId == event.data.leadId && async.data.coachId == event.data.coachId",
+      },
+      {
+        // G-014: a new booking stops the follow ups (same as the no-show track).
+        event: LEAD_CALL_BOOKED,
         if: "async.data.leadId == event.data.leadId && async.data.coachId == event.data.coachId",
       },
       {

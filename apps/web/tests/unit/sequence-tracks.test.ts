@@ -170,3 +170,12 @@ describe.each([
     expect(sentNames(stepA)).not.toContain("draft/created_pending");
   });
 });
+
+describe("call completed sequence, G-014 booking", () => {
+  it("is cancelled by a new booking for the same lead and coach", () => {
+    expect(callCompleted.opts.cancelOn).toContainEqual(
+      expect.objectContaining({ event: "lead/call_booked" }),
+    );
+    expect((callCompleted.opts.cancelOn ?? []).length).toBeLessThanOrEqual(5);
+  });
+});
