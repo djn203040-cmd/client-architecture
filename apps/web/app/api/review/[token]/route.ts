@@ -15,7 +15,7 @@ import { syncSlackDraftMessage } from "@/lib/slack/sync-draft-message";
 
 const BodySchema = z.object({
   status: z.enum(["approved", "held"]),
-  body: z.string().optional(),
+  body: z.string().max(50_000).optional(),
 });
 
 export const dynamic = "force-dynamic";
@@ -50,27 +50,6 @@ export async function PATCH(
   }
   const { status, body } = parsed.data;
 
-  // Apply body edit BEFORE consuming nonce, edits are coach-trusted
-  if (body !== undefined) {
-    const { data: draft } = await adminClient
-      .from("drafts")
-      .select("body")
-      .eq("id", payload.draftId)
-      .single();
-    if (draft) {
-      await adminClient.from("draft_edits").insert({
-        coach_id: payload.coachId,
-        draft_id: payload.draftId,
-        original_body: draft.body as string,
-        edited_body: body,
-      });
-      await adminClient
-        .from("drafts")
-        .update({ body })
-        .eq("id", payload.draftId);
-    }
-  }
-
   // Consume the nonce atomically (also acquires the advisory lock)
   const consume = await consumeReviewToken({
     tokenId: payload.nonce,
@@ -89,6 +68,35 @@ export async function PATCH(
       { ok: false, reason: consume.reason },
       { status: httpStatus },
     );
+  }
+
+  // G-005: apply the body edit only after the nonce is consumed, so a used
+  // link cannot rewrite anything, and only while the draft is still pending:
+  // an approved draft waiting for its send time or a sent draft keeps its text.
+  if (body !== undefined) {
+    const { data: draft } = await adminClient
+      .from("drafts")
+      .select("body")
+      .eq("id", payload.draftId)
+      .eq("coach_id", payload.coachId)
+      .single();
+    if (draft) {
+      const { data: updated } = await adminClient
+        .from("drafts")
+        .update({ body })
+        .eq("id", payload.draftId)
+        .eq("coach_id", payload.coachId)
+        .eq("status", "pending")
+        .select("id");
+      if (updated && updated.length > 0) {
+        await adminClient.from("draft_edits").insert({
+          coach_id: payload.coachId,
+          draft_id: payload.draftId,
+          original_body: draft.body as string,
+          edited_body: body,
+        });
+      }
+    }
   }
 
   // Run the status transition
