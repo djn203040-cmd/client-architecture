@@ -130,8 +130,8 @@ function parseInstagram(text: string): ParsedMessage[] {
         if (typeof m.sender_name === "string" && typeof m.content === "string" && m.content.trim()) {
           const ts = typeof m.timestamp_ms === "number" ? new Date(m.timestamp_ms) : undefined;
           out.push({
-            speaker: m.sender_name.trim(),
-            content: m.content.trim(),
+            speaker: fixMetaEncoding(m.sender_name).trim(),
+            content: fixMetaEncoding(m.content).trim(),
             timestamp: ts && !isNaN(ts.getTime()) ? ts : undefined,
           });
         }
@@ -141,6 +141,26 @@ function parseInstagram(text: string): ParsedMessage[] {
     }
   }
   return out;
+}
+
+// Meta's JSON exports write every UTF-8 byte as its own \u00XX escape, so
+// "Søren" arrives as "SÃ¸ren" (G-054). When a string holds only code points
+// up to 0xFF and some are above 0x7F, read those as bytes and decode them as
+// UTF-8; keep the original if that is not valid UTF-8.
+function fixMetaEncoding(value: string): string {
+  let hasHigh = false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code > 0xff) return value;
+    if (code > 0x7f) hasHigh = true;
+  }
+  if (!hasHigh) return value;
+  try {
+    const bytes = Uint8Array.from(value, (ch) => ch.charCodeAt(0));
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return value;
+  }
 }
 
 function splitJsonSegments(text: string): string[] {
