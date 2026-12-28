@@ -52,18 +52,30 @@ const PROVIDER_LABELS: Partial<Record<TCalendarEvent["provider"], string>> = {
  *
  * Server-only: uses the service-role admin client.
  */
+// Escape LIKE wildcards so an ILIKE lookup is a plain case-insensitive match.
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
 export async function upsertLeadFromBooking(event: TCalendarEvent): Promise<string> {
   const coachId = event.coachId;
+  // Emails are stored lowercased (G-025) so "Anna@X.dk" and "anna@x.dk" are
+  // one lead and the reply matcher, which lowercases the sender, finds it.
+  const leadEmail = event.leadEmail?.trim().toLowerCase() || undefined;
 
   // 1) Find an existing lead, by email if we have one, else by phone.
   let existing: { id: string; status: TLeadStatus; do_not_contact: boolean } | null = null;
 
-  if (event.leadEmail) {
+  if (leadEmail) {
+    // Case-insensitive so rows saved before G-025 with mixed case still match;
+    // oldest first in case such rows were already duplicated.
     const { data } = await adminClient
       .from("leads")
       .select("id, status, do_not_contact")
       .eq("coach_id", coachId)
-      .eq("email", event.leadEmail)
+      .ilike("email", escapeLike(leadEmail))
+      .order("created_at", { ascending: true })
+      .limit(1)
       .maybeSingle();
     existing = data ?? null;
   } else if (event.leadPhone) {
@@ -100,14 +112,14 @@ export async function upsertLeadFromBooking(event: TCalendarEvent): Promise<stri
     event.leadName ?? `Lead from ${PROVIDER_LABELS[event.provider] ?? "calendar"}`;
 
   const externalIds: Record<string, unknown> = {};
-  if (!event.leadEmail) externalIds.email_pending = true;
+  if (!leadEmail) externalIds.email_pending = true;
 
   const { data: inserted, error } = await adminClient
     .from("leads")
     .insert({
       coach_id: coachId,
       name: placeholderName,
-      email: event.leadEmail ?? null,
+      email: leadEmail ?? null,
       phone: event.leadPhone ?? null,
       source: providerToSource(event.provider),
       status: "call_booked" as TLeadStatus,

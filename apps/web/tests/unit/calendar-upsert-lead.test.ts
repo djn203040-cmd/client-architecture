@@ -21,6 +21,12 @@ function builder(table: string) {
       call.filters.push([col, val]);
       return b;
     },
+    ilike: (col: string, val: unknown) => {
+      call.filters.push([`${col}:ilike`, val]);
+      return b;
+    },
+    order: () => b,
+    limit: () => b,
     insert: (values: unknown) => {
       call.op = "insert";
       call.values = values;
@@ -75,5 +81,26 @@ describe("upsertLeadFromBooking", () => {
     const name = (insert?.values as { name: string }).name;
     expect(name).not.toContain(",");
     expect(name.length).toBeGreaterThan(0);
+  });
+
+  it("stores the email lowercased (G-025)", async () => {
+    await upsertLeadFromBooking(booking({ leadEmail: "  Anna@X.dk " }));
+    const insert = calls.find((c) => c.op === "insert");
+    expect((insert?.values as { email: string }).email).toBe("anna@x.dk");
+  });
+
+  it("finds an existing lead whatever the case of either email (G-025)", async () => {
+    selectResult = { data: { id: "lead-1", status: "call_booked", do_not_contact: false } };
+    const id = await upsertLeadFromBooking(booking({ leadEmail: "Anna@X.dk" }));
+    expect(id).toBe("lead-1");
+    const lookup = calls.find((c) => c.table === "leads" && c.op === "select");
+    expect(lookup?.filters).toContainEqual(["email:ilike", "anna@x.dk"]);
+    expect(calls.some((c) => c.op === "insert")).toBe(false);
+  });
+
+  it("escapes LIKE wildcards so an underscore matches only itself", async () => {
+    await upsertLeadFromBooking(booking({ leadEmail: "a_b%c@x.dk" }));
+    const lookup = calls.find((c) => c.table === "leads" && c.op === "select");
+    expect(lookup?.filters).toContainEqual(["email:ilike", "a\\_b\\%c@x.dk"]);
   });
 });
