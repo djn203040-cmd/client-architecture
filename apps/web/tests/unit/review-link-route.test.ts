@@ -169,3 +169,16 @@ describe("review link route, G-005 body edits", () => {
     expect(consumeReviewToken).not.toHaveBeenCalled();
   });
 });
+
+describe("review link route, G-006 rate limit key", () => {
+  it("gives two links with the same payload prefix their own bucket", async () => {
+    const a = `${Buffer.from('{"draftId":"aaaa-1111"}').toString("base64url")}.abc123`;
+    const b = `${Buffer.from('{"draftId":"bbbb-2222"}').toString("base64url")}.def456`;
+    expect(a.slice(0, 16)).toBe(b.slice(0, 16));
+    await call(a, { status: "held" });
+    await call(b, { status: "held" });
+    const keys = vi.mocked(enforce).mock.calls.map((c) => c[1]);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+});

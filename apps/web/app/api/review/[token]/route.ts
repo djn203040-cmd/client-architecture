@@ -26,11 +26,14 @@ export async function PATCH(
 ) {
   const { token } = await params;
 
-  // Brute-force guard (5 attempts / 5 min / token-prefix + IP).
-  const tokenPrefix = token.slice(0, 16);
+  // Brute-force guard (5 attempts / 5 min / link + IP).
+  // G-006: key on the HMAC part of the token, which is unique per link. The
+  // first 16 characters are the same for every link (base64 of '{"draftId":"'),
+  // which made this a per IP limit shared by all of a coach's links.
+  const tokenKey = token.slice(token.lastIndexOf(".") + 1).slice(0, 64);
   const rl = await enforce(
     reviewTokenLimiter,
-    `${tokenPrefix}:${ipFromRequest(req)}`,
+    `${tokenKey}:${ipFromRequest(req)}`,
   );
   if (!rl.success) {
     return NextResponse.json(
