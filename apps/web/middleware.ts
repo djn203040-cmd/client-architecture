@@ -79,9 +79,11 @@ export async function middleware(request: NextRequest) {
         setAll(cookiesToSet) {
           cookiesToSet.forEach(({ name, value, options }) => {
             request.cookies.set(name, value);
+            // No httpOnly override (G-070): the browser client reads the
+            // session from document.cookie, so a refreshed HttpOnly cookie
+            // would leave realtime, the Held tab and polling signed out.
             supabaseResponse.cookies.set(name, value, {
               ...options,
-              httpOnly: true,
               secure: !isDev,
               sameSite: "lax",
             });
