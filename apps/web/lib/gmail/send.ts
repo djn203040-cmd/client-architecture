@@ -34,6 +34,21 @@ function encodeHeaderWord(value: string): string {
   return `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
 }
 
+/**
+ * Display name for an address header (G-021). Line breaks are flattened so a
+ * name can never start a new header. A non-ASCII name becomes an RFC 2047
+ * encoded word; an ASCII name with RFC 5322 specials (a comma above all, as in
+ * "Smith, John") becomes a quoted string, otherwise the header reads as two
+ * addresses.
+ */
+export function formatDisplayName(name: string): string {
+  const flat = name.replace(/[\r\n]+/g, " ").trim();
+  // eslint-disable-next-line no-control-regex -- reason: detecting non-ASCII for RFC2047 encoding
+  if (!/^[\x00-\x7F]*$/.test(flat)) return encodeHeaderWord(flat);
+  if (!/[()<>[\]:;@\\,."]/.test(flat)) return flat;
+  return `"${flat.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+}
+
 /** Base64-encode UTF-8 content, wrapped at 76 chars per RFC 2045. */
 function base64Part(content: string): string {
   return (
@@ -65,9 +80,8 @@ export function buildRawEmail(params: BuildRawEmailParams): string {
   const boundary =
     params.boundary ?? `=_caw_${Math.random().toString(36).slice(2)}`;
 
-  const toHeader = toName
-    ? `${encodeHeaderWord(toName)} <${toEmail}>`
-    : toEmail;
+  const displayName = toName ? formatDisplayName(toName) : "";
+  const toHeader = displayName ? `${displayName} <${toEmail}>` : toEmail;
 
   // No List-Unsubscribe header: these are 1:1 relationship emails sent as the
   // coach, not bulk mail. The header is a strong Gmail "bulk sender" signal that
