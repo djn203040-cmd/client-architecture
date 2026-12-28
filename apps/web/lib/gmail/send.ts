@@ -216,6 +216,7 @@ export async function loadSendContext(
     .from("leads")
     .select("id, name, email")
     .eq("id", draft.lead_id)
+    .eq("coach_id", coachId) // G-010: never email another coach's lead
     .maybeSingle();
 
   if (!lead?.email) return { skip: "no_lead_email" };

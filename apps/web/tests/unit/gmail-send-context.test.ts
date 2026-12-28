@@ -85,3 +85,12 @@ describe("loadSendContext In-Reply-To (G-018)", () => {
     expect(ctx?.inReplyTo).toBe("sent-2@mail.gmail.com");
   });
 });
+
+describe("loadSendContext lead ownership (G-010)", () => {
+  it("does not load a lead that belongs to another coach", async () => {
+    tables.leads = [{ id: "l1", coach_id: "other-coach", name: "Bob", email: "bob@example.com" }];
+    const res = await loadSendContext("d1", "c1");
+    expect(res.skip).toBe("no_lead_email");
+    expect(res.ctx).toBeUndefined();
+  });
+});
