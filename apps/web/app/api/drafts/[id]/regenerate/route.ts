@@ -6,6 +6,9 @@ import { VoiceProfileSchema, coerceSalesToolkit, coerceLanguage } from '@client/
 import { draftsRegenerateLimiter, enforce } from '@/lib/security/ratelimit';
 import type { TLeadStatus } from '@client/shared/types';
 
+// Statuses a draft can be regenerated from (G-020).
+const REGENERATABLE_STATUSES = ['pending', 'held', 'error'] as const;
+
 export async function POST(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -31,11 +34,18 @@ export async function POST(
   // Load draft + ownership check (T-02-21)
   const { data: draft } = await supabase
     .from('drafts')
-    .select('coach_id, lead_id, touchpoint_index')
+    .select('coach_id, lead_id, touchpoint_index, status')
     .eq('id', id)
     .maybeSingle();
   if (!draft) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   if (draft.coach_id !== user.id) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+
+  // G-020: only a draft that has not gone out can be regenerated. Regenerating
+  // an approved or sent draft put it back to pending, and approving it again
+  // sent a second email. 'error' is a failed generation, so a retry is fine.
+  if (!(REGENERATABLE_STATUSES as readonly string[]).includes(draft.status)) {
+    return NextResponse.json({ error: 'This draft can no longer be regenerated.' }, { status: 409 });
+  }
 
   const { lead_id: leadId, touchpoint_index: touchpointIndex } = draft;
   const coachId = user.id;
@@ -77,8 +87,18 @@ export async function POST(
   const voiceModel = voiceModelParsed.data;
   const coachName = coach.name;
 
-  // D-23: Mark generating in place (no new row)
-  await supabase.from('drafts').update({ status: 'generating' }).eq('id', id);
+  // D-23: Mark generating in place (no new row), only from a regeneratable
+  // status so a send that started meanwhile is not overwritten (G-020).
+  const { data: claimed } = await supabase
+    .from('drafts')
+    .update({ status: 'generating' })
+    .eq('id', id)
+    .eq('coach_id', coachId)
+    .in('status', [...REGENERATABLE_STATUSES])
+    .select('id');
+  if (!claimed || claimed.length === 0) {
+    return NextResponse.json({ error: 'This draft can no longer be regenerated.' }, { status: 409 });
+  }
 
   // Background regeneration. MUST use after(), a plain fire-and-forget IIFE is
   // killed when the 202 response returns on Vercel (same fix as drafts/generate),
@@ -151,7 +171,8 @@ export async function POST(
             quality_flags: result.qualityFlags,
           },
         })
-        .eq('id', id);
+        .eq('id', id)
+        .eq('status', 'generating');
     } catch {
       await supabase.from('drafts').update({ status: 'error' }).eq('id', id);
     }

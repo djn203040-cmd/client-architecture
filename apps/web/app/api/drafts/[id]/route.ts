@@ -23,6 +23,9 @@ const BodySchema = z
     { message: "At least one of status, body, subject required" },
   );
 
+// Draft statuses that have not gone out and can still be edited or cancelled.
+const OPEN_STATUSES = ["pending", "held"] as const;
+
 export const dynamic = "force-dynamic";
 
 export async function PATCH(
@@ -56,21 +59,36 @@ export async function PATCH(
 
   const { status, body, subject } = parsed.data;
 
-  // Body / subject edits, record to draft_edits (VOICE-006) then update draft
+  // G-020: edits and cancel only apply to a draft that has not gone out. An
+  // approved, sending or sent draft keeps its text (the send reads it, and the
+  // sent row is history for later drafts).
+  const isOpen = (OPEN_STATUSES as readonly string[]).includes(draft.status);
+  if ((body !== undefined || subject !== undefined || status === "cancelled") && !isOpen) {
+    return NextResponse.json({ ok: false, reason: "not_editable" }, { status: 409 });
+  }
+
+  // Body / subject edits: update the draft (still open, own coach), then record
+  // to draft_edits (VOICE-006) only when the row actually changed.
   if (body !== undefined || subject !== undefined) {
+    const { data: edited } = await adminClient
+      .from("drafts")
+      .update({
+        body: body ?? draft.body,
+        ...(subject !== undefined ? { subject } : {}),
+      })
+      .eq("id", id)
+      .eq("coach_id", draft.coach_id)
+      .in("status", [...OPEN_STATUSES])
+      .select("id");
+    if (!edited || edited.length === 0) {
+      return NextResponse.json({ ok: false, reason: "not_editable" }, { status: 409 });
+    }
     await adminClient.from("draft_edits").insert({
       coach_id: draft.coach_id,
       draft_id: draft.id,
       original_body: draft.body,
       edited_body: body ?? draft.body,
     });
-    await adminClient
-      .from("drafts")
-      .update({
-        body: body ?? draft.body,
-        ...(subject !== undefined ? { subject } : {}),
-      })
-      .eq("id", id);
   }
 
   // Status transitions
@@ -131,8 +149,18 @@ export async function PATCH(
   }
 
   if (status === "cancelled") {
-    // Terminal cleanup, no advisory lock needed
-    await adminClient.from("drafts").update({ status: "cancelled" }).eq("id", id);
+    // Terminal cleanup, no advisory lock needed; conditional so a draft that
+    // started sending meanwhile is not marked cancelled (G-020).
+    const { data: cancelled } = await adminClient
+      .from("drafts")
+      .update({ status: "cancelled" })
+      .eq("id", id)
+      .eq("coach_id", draft.coach_id)
+      .in("status", [...OPEN_STATUSES])
+      .select("id");
+    if (!cancelled || cancelled.length === 0) {
+      return NextResponse.json({ ok: false, reason: "not_editable" }, { status: 409 });
+    }
     // B-1: emit cancellation so cancelOn consumers exit cleanly
     await inngest.send({
       name: "draft/cancelled",
