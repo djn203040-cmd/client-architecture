@@ -182,3 +182,19 @@ describe("review link route, G-006 rate limit key", () => {
     expect(keys[0]).not.toBe(keys[1]);
   });
 });
+
+describe("review link route, G-049 blocked approve keeps the link", () => {
+  it("does not consume the nonce when the safety check blocks the approve", async () => {
+    state.blocked = "sequence_inactive";
+    const res = await call("payload.sig", { status: "approved" });
+    expect(res.status).toBe(409);
+    expect(consumeReviewToken).not.toHaveBeenCalled();
+  });
+
+  it("runs the safety check before consuming on a normal approve", async () => {
+    const res = await call("payload.sig", { status: "approved" });
+    expect(res.status).toBe(200);
+    expect(order.indexOf("safety")).toBeLessThan(order.indexOf("consume"));
+    expect(order.indexOf("consume")).toBeLessThan(order.indexOf("approve"));
+  });
+});

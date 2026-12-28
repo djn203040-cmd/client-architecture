@@ -53,6 +53,31 @@ export async function PATCH(
   }
   const { status, body } = parsed.data;
 
+  // G-049: run the pre-send safety check before the nonce is consumed, so a
+  // blocked approve (409) leaves the link usable once the block clears.
+  if (status === "approved") {
+    const { data: draft } = await adminClient
+      .from("drafts")
+      .select("lead_id, sequence_id")
+      .eq("id", payload.draftId)
+      .eq("coach_id", payload.coachId)
+      .single();
+
+    const blocked = draft
+      ? await runPreSendSafetyCheck(
+          draft.lead_id,
+          draft.sequence_id ?? undefined,
+        )
+      : "draft_missing";
+
+    if (blocked) {
+      return NextResponse.json(
+        { ok: false, reason: blocked },
+        { status: 409 },
+      );
+    }
+  }
+
   // Consume the nonce atomically (also acquires the advisory lock)
   const consume = await consumeReviewToken({
     tokenId: payload.nonce,
@@ -104,26 +129,6 @@ export async function PATCH(
 
   // Run the status transition
   if (status === "approved") {
-    const { data: draft } = await adminClient
-      .from("drafts")
-      .select("lead_id, sequence_id")
-      .eq("id", payload.draftId)
-      .single();
-
-    const blocked = draft
-      ? await runPreSendSafetyCheck(
-          draft.lead_id,
-          draft.sequence_id ?? undefined,
-        )
-      : "draft_missing";
-
-    if (blocked) {
-      return NextResponse.json(
-        { ok: false, reason: blocked },
-        { status: 409 },
-      );
-    }
-
     const result = await approveDraftAtomic(payload.draftId, "review_link");
     if (!result.ok) {
       return NextResponse.json(
