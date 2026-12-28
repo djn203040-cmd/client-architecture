@@ -98,6 +98,22 @@ export function verifySquareSignature(
 // Payload normalizers, return TCalendarEvent | null (null = unknown event type, ignore)
 // ---------------------------------------------------------------------------
 
+// First non-blank name, or the non-blank parts joined with a space. Returns
+// undefined when nothing usable is present, so upsertLeadFromBooking falls
+// back to its placeholder.
+function pickName(
+  full: string | null | undefined,
+  ...parts: Array<string | null | undefined>
+): string | undefined {
+  const whole = typeof full === "string" ? full.trim() : "";
+  if (whole) return whole;
+  const joined = parts
+    .map((x) => (typeof x === "string" ? x.trim() : ""))
+    .filter(Boolean)
+    .join(" ");
+  return joined || undefined;
+}
+
 // Calendly webhook v2: for invitee.* and invitee_no_show.* the payload is an
 // Invitee object (email, name, uri, rescheduled, old_invitee, new_invitee,
 // scheduled_event { uri, start_time, end_time }). The older flat fields
@@ -107,6 +123,9 @@ interface CalendlyPayload {
   event?: string;
   payload?: {
     email?: string;
+    name?: string | null;
+    first_name?: string | null;
+    last_name?: string | null;
     scheduled_event?: { uri?: string; start_time?: string; end_time?: string };
     event?: string;
     invitee?: { email?: string };
@@ -137,6 +156,7 @@ export function normalizeCalendlyPayload(
     externalEventId,
     coachId,
     leadEmail: inv.email ?? inv.invitee?.email,
+    leadName: pickName(inv.name, inv.first_name, inv.last_name),
     eventType: type,
     eventStartAt: scheduled?.start_time ?? inv.start_time ?? new Date().toISOString(),
     eventEndAt: scheduled?.end_time ?? inv.end_time ?? new Date().toISOString(),
@@ -148,7 +168,7 @@ interface CalComPayload {
   triggerEvent: string;
   payload: {
     uid: string;
-    attendees?: Array<{ email?: string }>;
+    attendees?: Array<{ email?: string; name?: string }>;
     startTime?: string;
     endTime?: string;
   };
@@ -172,6 +192,7 @@ export function normalizeCalComPayload(
     externalEventId: p.payload.uid,
     coachId,
     leadEmail,
+    leadName: pickName(p.payload.attendees?.[0]?.name),
     eventType: type,
     eventStartAt: p.payload.startTime ?? new Date().toISOString(),
     eventEndAt: p.payload.endTime ?? new Date().toISOString(),
@@ -209,6 +230,9 @@ export function normalizeAcuityPayload(
 interface SetmorePayload {
   BookingKey?: string;
   CustomerEmail?: string;
+  CustomerName?: string;
+  CustomerFirstName?: string;
+  CustomerLastName?: string;
   StartTime?: string;
   EndTime?: string;
 }
@@ -225,6 +249,7 @@ export function normalizeSetmorePayload(
     externalEventId: p.BookingKey,
     coachId,
     leadEmail: p.CustomerEmail,
+    leadName: pickName(p.CustomerName, p.CustomerFirstName, p.CustomerLastName),
     eventType: "booking_created",
     eventStartAt: p.StartTime ?? new Date().toISOString(),
     eventEndAt: p.EndTime ?? new Date().toISOString(),
@@ -273,6 +298,8 @@ export function normalizeSquarePayload(
 interface MsBookingsPayload {
   id?: string;
   customerEmailAddress?: string;
+  customerName?: string;
+  customers?: Array<{ name?: string }>;
   startDateTime?: { dateTime?: string };
   endDateTime?: { dateTime?: string };
 }
@@ -289,6 +316,7 @@ export function normalizeMsBookingsPayload(
     externalEventId: p.id,
     coachId,
     leadEmail: p.customerEmailAddress,
+    leadName: pickName(p.customerName ?? p.customers?.[0]?.name),
     eventType: "booking_created",
     eventStartAt: p.startDateTime?.dateTime ?? new Date().toISOString(),
     eventEndAt: p.endDateTime?.dateTime ?? new Date().toISOString(),
@@ -299,7 +327,7 @@ export function normalizeMsBookingsPayload(
 interface TidyCalPayload {
   booking?: {
     id?: number;
-    contact?: { email?: string };
+    contact?: { email?: string; name?: string };
     starts_at?: string;
     ends_at?: string;
   };
@@ -317,6 +345,7 @@ export function normalizeTidyCalPayload(
     externalEventId: String(p.booking.id),
     coachId,
     leadEmail: p.booking.contact?.email,
+    leadName: pickName(p.booking.contact?.name),
     eventType: "booking_created",
     eventStartAt: p.booking.starts_at ?? new Date().toISOString(),
     eventEndAt: p.booking.ends_at ?? new Date().toISOString(),

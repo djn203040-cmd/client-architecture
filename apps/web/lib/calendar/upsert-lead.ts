@@ -28,6 +28,17 @@ function providerToSource(provider: TCalendarEvent["provider"]): TLeadSource {
   }
 }
 
+// Plain labels for the placeholder name of a lead whose calendar sent no name.
+const PROVIDER_LABELS: Partial<Record<TCalendarEvent["provider"], string>> = {
+  calendly: "Calendly",
+  cal_com: "Cal.com",
+  acuity: "Acuity",
+  setmore: "Setmore",
+  square: "Square",
+  ms_bookings: "Microsoft Bookings",
+  tidycal: "TidyCal",
+};
+
 /**
  * Resolve (or create) the lead for a booking. Returns the lead id.
  *
@@ -83,9 +94,10 @@ export async function upsertLeadFromBooking(event: TCalendarEvent): Promise<stri
     return existing.id;
   }
 
-  // 2) No existing lead, create one. Never fabricate an email.
+  // 2) No existing lead, create one. Never fabricate an email. The placeholder
+  // has no comma: a comma in a display name splits the To header (G-021).
   const placeholderName =
-    event.leadName ?? `Lead, ${event.provider} booking`;
+    event.leadName ?? `Lead from ${PROVIDER_LABELS[event.provider] ?? "calendar"}`;
 
   const externalIds: Record<string, unknown> = {};
   if (!event.leadEmail) externalIds.email_pending = true;

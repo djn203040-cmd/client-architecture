@@ -188,6 +188,76 @@ describe("CAL-001..007: calendar adapter payload parsing", () => {
     expect(event!.leadEmail).toBe("lead@example.com");
   });
 
+  describe("G-075: the booker's name is mapped for every provider that sends it", () => {
+    it("Calendly: payload.name, else first_name + last_name", () => {
+      const base = {
+        event: "invitee.created",
+        payload: {
+          email: "a@b.com",
+          scheduled_event: { uri: "https://api.calendly.com/scheduled_events/EV1" },
+        },
+      };
+      const named = normalizeCalendlyPayload(
+        { ...base, payload: { ...base.payload, name: "Anna Jensen" } },
+        COACH,
+      );
+      expect(named!.leadName).toBe("Anna Jensen");
+      const split = normalizeCalendlyPayload(
+        { ...base, payload: { ...base.payload, name: null, first_name: "Anna", last_name: "Jensen" } },
+        COACH,
+      );
+      expect(split!.leadName).toBe("Anna Jensen");
+    });
+
+    it("Cal.com: attendees[0].name", () => {
+      const e = normalizeCalComPayload(
+        {
+          triggerEvent: "BOOKING_CREATED",
+          payload: { uid: "u1", attendees: [{ email: "a@b.com", name: "Anna Jensen" }] },
+        },
+        COACH,
+      );
+      expect(e!.leadName).toBe("Anna Jensen");
+    });
+
+    it("TidyCal: booking.contact.name", () => {
+      const e = normalizeTidyCalPayload(
+        { booking: { id: 1, contact: { email: "a@b.com", name: "Anna Jensen" } } },
+        COACH,
+      );
+      expect(e!.leadName).toBe("Anna Jensen");
+    });
+
+    it("MS Bookings: customerName, else customers[0].name", () => {
+      expect(
+        normalizeMsBookingsPayload({ id: "m1", customerName: "Anna Jensen" }, COACH)!.leadName,
+      ).toBe("Anna Jensen");
+      expect(
+        normalizeMsBookingsPayload({ id: "m1", customers: [{ name: "Bo Holm" }] }, COACH)!.leadName,
+      ).toBe("Bo Holm");
+    });
+
+    it("Setmore: CustomerName, else CustomerFirstName + CustomerLastName", () => {
+      expect(
+        normalizeSetmorePayload({ BookingKey: "k", CustomerName: "Anna Jensen" }, COACH)!.leadName,
+      ).toBe("Anna Jensen");
+      expect(
+        normalizeSetmorePayload(
+          { BookingKey: "k", CustomerFirstName: "Anna", CustomerLastName: "Jensen" },
+          COACH,
+        )!.leadName,
+      ).toBe("Anna Jensen");
+    });
+
+    it("blank names stay undefined so the placeholder is used", () => {
+      const e = normalizeCalComPayload(
+        { triggerEvent: "BOOKING_CREATED", payload: { uid: "u1", attendees: [{ name: "  " }] } },
+        COACH,
+      );
+      expect(e!.leadName).toBeUndefined();
+    });
+  });
+
   it("All adapters preserve coachId", () => {
     const e = normalizeCalendlyPayload(
       {
