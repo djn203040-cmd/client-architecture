@@ -164,3 +164,33 @@ describe("lead lookup by sender (G-025)", () => {
     expect(eventsToFire[0]).toMatchObject({ data: { leadId: "l2" } });
   });
 });
+
+describe("auto replies (G-019)", () => {
+  beforeEach(() => {
+    tables.leads = [{ id: "l1", coach_id: "c1", email: "anna@x.dk", status: "in_sequence" }];
+  });
+
+  it.each([
+    [{ name: "Auto-Submitted", value: "auto-replied" }],
+    [{ name: "X-Autoreply", value: "yes" }],
+    [{ name: "Precedence", value: "auto_reply" }],
+    [{ name: "Precedence", value: "bulk" }],
+  ])("does not count an out of office reply (%o) as a lead reply", async (header) => {
+    mockMessagesGet.mockResolvedValue(gmailMsg({ id: "in-1", from: "anna@x.dk", extraHeaders: [header] }));
+
+    const { eventsToFire } = await processHistoryUpdate("c1", "150");
+
+    expect(eventsToFire).toHaveLength(0);
+    expect(tables.email_events).toHaveLength(0);
+  });
+
+  it("still counts a reply marked Auto-Submitted: no", async () => {
+    mockMessagesGet.mockResolvedValue(
+      gmailMsg({ id: "in-1", from: "anna@x.dk", extraHeaders: [{ name: "Auto-Submitted", value: "no" }] }),
+    );
+
+    const { eventsToFire } = await processHistoryUpdate("c1", "150");
+
+    expect(eventsToFire).toHaveLength(1);
+  });
+});

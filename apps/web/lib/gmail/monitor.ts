@@ -29,6 +29,20 @@ function senderEmailOf(fromHeader: string): string {
   return (fromHeader.match(/<([^>]+)>/)?.[1] ?? fromHeader).trim().toLowerCase();
 }
 
+/**
+ * True for machine sent mail such as out of office replies (G-019): RFC 3834
+ * Auto-Submitted other than "no", X-Autoreply / X-Autorespond, or Precedence
+ * auto_reply / bulk / junk / list. Such mail must not pause a sequence or get
+ * an AI answer.
+ */
+function isAutoReplyMessage(headers: Array<{ name?: string | null; value?: string | null }>): boolean {
+  const autoSubmitted = extractHeader(headers, "auto-submitted").trim().toLowerCase();
+  if (autoSubmitted && autoSubmitted !== "no") return true;
+  if (extractHeader(headers, "x-autoreply") || extractHeader(headers, "x-autorespond")) return true;
+  const precedence = extractHeader(headers, "precedence").trim().toLowerCase();
+  return ["auto_reply", "bulk", "junk", "list"].includes(precedence);
+}
+
 /** Escape LIKE wildcards so user controlled text matches only itself. */
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (c) => `\\${c}`);
@@ -218,6 +232,9 @@ export async function processHistoryUpdate(
       });
       continue;
     }
+
+    // G-019: an out of office or other automatic reply is not the lead answering.
+    if (isAutoReplyMessage(headers)) continue;
 
     const senderEmail = fromAddress ? senderEmailOf(fromAddress) : "";
 
