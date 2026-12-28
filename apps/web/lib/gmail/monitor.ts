@@ -45,6 +45,8 @@ async function recordInbound(args: {
   coachId: string;
   leadId: string;
   messageId: string;
+  /** RFC 822 Message-ID header (no angle brackets); threading key for our reply (G-018). */
+  rfcMessageId: string;
   threadId: string;
   from: string;
   subject: string;
@@ -62,6 +64,7 @@ async function recordInbound(args: {
       subject: args.subject,
       snippet: args.snippet,
       body: args.body,
+      ...(args.rfcMessageId ? { rfc_message_id: args.rfcMessageId } : {}),
     },
   });
   if (error) {
@@ -168,6 +171,7 @@ export async function processHistoryUpdate(
     const fromAddress = extractHeader(headers, "from");
     const inReplyTo = extractHeader(headers, "in-reply-to");
     const subject = extractHeader(headers, "subject");
+    const rfcMessageId = extractHeader(headers, "message-id").replace(/[<>]/g, "").trim();
     const threadId = msg.data.threadId ?? "";
     const snippet = msg.data.snippet ?? "";
     const body = msg.data.payload ? extractBody(msg.data.payload) : "";
@@ -217,6 +221,7 @@ export async function processHistoryUpdate(
           coachId,
           leadId: emailEvent.lead_id as string,
           messageId: message.id,
+          rfcMessageId,
           threadId,
           from: fromAddress,
           subject,
@@ -256,6 +261,7 @@ export async function processHistoryUpdate(
             coachId,
             leadId: lead.id,
             messageId: message.id,
+            rfcMessageId,
             threadId,
             from: fromAddress,
             subject,

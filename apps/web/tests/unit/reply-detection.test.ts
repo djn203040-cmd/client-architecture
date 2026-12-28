@@ -182,6 +182,24 @@ describe("processHistoryUpdate, reply detection", () => {
     });
   });
 
+  it("stores the inbound RFC Message-ID so our reply threads on it (G-018)", async () => {
+    const msg = gmailMsg({
+      id: "inbound-1",
+      from: "Augusta <augusta@example.com>",
+      inReplyTo: "<sent-1@mail.gmail.com>",
+    });
+    msg.data.payload.headers.push({ name: "Message-ID", value: "<CAF999@mail.gmail.com>" });
+    mockMessagesGet.mockResolvedValue(msg);
+
+    await processHistoryUpdate("c1", "200");
+
+    expect(inboundInserts).toHaveLength(1);
+    expect(inboundInserts[0]).toMatchObject({
+      gmail_message_id: "inbound-1",
+      raw_payload: { rfc_message_id: "CAF999@mail.gmail.com" },
+    });
+  });
+
   it("re-baselines and fires nothing when history.list 404s on a stale historyId", async () => {
     // Gmail purges history older than ~1 week: a stale stored baseline makes
     // history.list 404 forever. The monitor must NOT throw (which would strand

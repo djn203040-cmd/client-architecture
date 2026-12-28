@@ -156,6 +156,41 @@ export interface LoadResult {
 }
 
 /**
+ * The RFC 822 Message-ID to put in In-Reply-To / References (G-018). A `sent`
+ * row stores the real Message-ID; a `received` row stores Gmail's internal id
+ * (the history id we fetch the message by), so for those we use the
+ * Message-ID header kept in raw_payload. Older inbound rows lack it, so we
+ * fall back to our last send in the same thread rather than a hex id the
+ * lead's mail client cannot thread on.
+ */
+async function resolveInReplyTo(
+  coachId: string,
+  prior: {
+    event_type: string;
+    gmail_message_id: string | null;
+    gmail_thread_id: string;
+    raw_payload: unknown;
+  },
+): Promise<string | null> {
+  if (prior.event_type !== "received") return prior.gmail_message_id ?? null;
+
+  const rfc = (prior.raw_payload as { rfc_message_id?: unknown } | null)?.rfc_message_id;
+  if (typeof rfc === "string" && rfc) return rfc;
+
+  const { data: lastSent } = await adminClient
+    .from("email_events")
+    .select("gmail_message_id")
+    .eq("coach_id", coachId)
+    .eq("gmail_thread_id", prior.gmail_thread_id)
+    .eq("event_type", "sent")
+    .not("gmail_message_id", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return lastSent?.gmail_message_id ?? null;
+}
+
+/**
  * Load + validate everything needed to send, resolving the subject and
  * threading target. Returns `{ skip }` when the draft is missing, already
  * sent, in a non-sendable state, or the lead has no email.
@@ -189,7 +224,7 @@ export async function loadSendContext(
   // lead (sequence touchpoints and post-reply follow-ups all belong in-thread).
   const { data: prior } = await adminClient
     .from("email_events")
-    .select("gmail_message_id, gmail_thread_id, raw_payload")
+    .select("event_type, gmail_message_id, gmail_thread_id, raw_payload")
     .eq("coach_id", coachId)
     .eq("lead_id", draft.lead_id)
     .not("gmail_thread_id", "is", null)
@@ -206,7 +241,7 @@ export async function loadSendContext(
 
   if (prior?.gmail_thread_id) {
     threadId = prior.gmail_thread_id;
-    inReplyTo = prior.gmail_message_id ?? null;
+    inReplyTo = await resolveInReplyTo(coachId, prior);
     // Keep the thread's subject line stable; only add Re: once.
     subject = ensureReSubject(priorSubject || draft.subject || "Following up");
   } else {
