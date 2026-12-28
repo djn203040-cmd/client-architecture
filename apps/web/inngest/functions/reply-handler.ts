@@ -149,6 +149,15 @@ export async function replyHandlerFn({
         name: "draft/created_mode_b",
         data: { draftId: generated.draftId, coachId, scheduledSendAt },
       });
+    } else {
+      // G-013: manual mode gets the 24 h reminder and the 48 h HOLD ladder.
+      const createdAt = await step.run("compute-created-at", () =>
+        new Date().toISOString(),
+      );
+      await step.sendEvent("arm-reply-followup-ladder", {
+        name: "draft/created_pending",
+        data: { draftId: generated.draftId, coachId, createdAt },
+      });
     }
   }
 

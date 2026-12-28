@@ -172,3 +172,45 @@ describe("replyHandlerFn, STATE-005 reply pipeline", () => {
     expect(res.draftGenerated).toBe(false);
   });
 });
+
+describe("replyHandlerFn, G-013 manual ladder", () => {
+  const names = (step: ReturnType<typeof makeStep>) =>
+    step.sendEvent.mock.calls.map(([, ev]) => (ev as { name: string }).name);
+
+  it("starts the 24 h follow-up ladder for a pending reply draft in manual mode", async () => {
+    mockGen.mockResolvedValue({
+      ok: true,
+      draftId: "d1",
+      leadName: "Reply Lead",
+      status: "pending",
+      confidenceLevel: "high",
+      autonomousMode: "off",
+    });
+    const step = makeStep();
+    await invoke(step);
+    const ev = step.sendEvent.mock.calls
+      .map(([, e]) => e as { name: string; data: Record<string, unknown> })
+      .find((e) => e.name === "draft/created_pending");
+    expect(ev?.data).toMatchObject({ draftId: "d1", coachId: "c1" });
+    expect(typeof ev?.data["createdAt"]).toBe("string");
+  });
+
+  it("does not start the manual ladder in mode_b or mode_a", async () => {
+    for (const [status, mode] of [
+      ["pending", "mode_b"],
+      ["approved", "mode_a"],
+    ] as const) {
+      mockGen.mockResolvedValue({
+        ok: true,
+        draftId: "d1",
+        leadName: "Reply Lead",
+        status,
+        confidenceLevel: "high",
+        autonomousMode: mode,
+      });
+      const step = makeStep();
+      await invoke(step);
+      expect(names(step)).not.toContain("draft/created_pending");
+    }
+  });
+});

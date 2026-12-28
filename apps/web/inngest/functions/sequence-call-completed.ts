@@ -154,6 +154,18 @@ export const sequenceCallCompleted = inngest.createFunction(
               },
             },
           });
+
+          // G-013: in manual mode the draft also gets the 24 h reminder and the
+          // 48 h HOLD (draft-followup-cta). Mode B has its own timer instead.
+          if (generated.autonomousMode !== "mode_b") {
+            const createdAt = await step.run(`created-at-${i}`, () =>
+              new Date().toISOString(),
+            );
+            await step.sendEvent(`followup-ladder-${i}`, {
+              name: "draft/created_pending",
+              data: { draftId: generated.draftId, coachId, createdAt },
+            });
+          }
         }
       }
     }

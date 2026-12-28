@@ -24,6 +24,8 @@ export type GenerateTouchpointResult =
       leadName: string;
       status: "pending" | "approved";
       confidenceLevel: "high" | "low";
+      /** The coach's autonomous mode when the draft was made ("off" when unset). */
+      autonomousMode: string;
     }
   | { ok: false; reason: string };
 
@@ -204,5 +206,6 @@ export async function generateTouchpointDraft(
     leadName: lead.name,
     status,
     confidenceLevel: generated.confidenceLevel,
+    autonomousMode: coach.autonomous_mode ?? "off",
   };
 }
