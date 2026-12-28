@@ -4,6 +4,7 @@ import {
   normalizeCalendlyPayload,
   normalizeCalComPayload,
   normalizeAcuityPayload,
+  parseAcuityWebhookBody,
   normalizeSetmorePayload,
   normalizeSquarePayload,
   normalizeMsBookingsPayload,
@@ -111,7 +112,7 @@ describe("CAL-001..007: calendar adapter payload parsing", () => {
     const event = normalizeAcuityPayload(
       {
         action: "scheduled",
-        id: 4711,
+        id: "4711",
         email: "lead@example.com",
         datetime: "2026-05-01T10:00:00Z",
       },
@@ -120,6 +121,43 @@ describe("CAL-001..007: calendar adapter payload parsing", () => {
     expect(event).not.toBeNull();
     expect(event!.provider).toBe("acuity");
     expect(event!.externalEventId).toBe("4711");
+  });
+
+  it("Acuity: reads the documented form encoded body (G-074)", () => {
+    const body = parseAcuityWebhookBody(
+      "action=scheduled&id=4711&calendarID=12&appointmentTypeID=34",
+    );
+    expect(body).toEqual(expect.objectContaining({ action: "scheduled", id: "4711" }));
+    expect(parseAcuityWebhookBody("action=appointment.scheduled&id=9")!.action).toBe(
+      "appointment.scheduled",
+    );
+    expect(parseAcuityWebhookBody("not a body")).toBeNull();
+    expect(parseAcuityWebhookBody("{broken json")).toBeNull();
+  });
+
+  it("Acuity: takes email, name, phone and times from the fetched appointment (G-074)", () => {
+    const event = normalizeAcuityPayload(
+      { action: "appointment.scheduled", id: "4711" },
+      COACH,
+      {
+        id: 4711,
+        firstName: "Anna",
+        lastName: "Jensen",
+        email: "anna@example.com",
+        phone: "+4512345678",
+        datetime: "2026-05-01T10:00:00-0200",
+        duration: "45",
+      },
+    );
+    expect(event!.leadEmail).toBe("anna@example.com");
+    expect(event!.leadName).toBe("Anna Jensen");
+    expect(event!.leadPhone).toBe("+4512345678");
+    expect(event!.eventStartAt).toBe("2026-05-01T12:00:00.000Z");
+    expect(event!.eventEndAt).toBe("2026-05-01T12:45:00.000Z");
+  });
+
+  it("Acuity: skips a booking with no known start time instead of using now", () => {
+    expect(normalizeAcuityPayload({ action: "scheduled", id: "1" }, COACH, null)).toBeNull();
   });
 
   it("Setmore: parses booking with BookingKey", () => {

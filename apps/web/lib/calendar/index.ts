@@ -200,30 +200,106 @@ export function normalizeCalComPayload(
   };
 }
 
-interface AcuityPayload {
-  id: number;
+// Acuity posts form encoded bodies: action=scheduled&id=123&calendarID=..&
+// appointmentTypeID=.. (developers.acuityscheduling.com/docs/webhooks). Static
+// webhooks send `scheduled`, `rescheduled`, `canceled`, `changed`; whether
+// dynamic (API registered) webhooks send the same or `appointment.scheduled`
+// is not documented, so both are accepted. A JSON body is accepted too.
+export interface AcuityWebhookBody {
   action: string;
+  id: string;
   email?: string;
   datetime?: string;
   endTime?: string;
 }
 
+export function parseAcuityWebhookBody(rawBody: string): AcuityWebhookBody | null {
+  let fields: Record<string, unknown>;
+  const trimmed = rawBody.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!parsed || typeof parsed !== "object") return null;
+      fields = parsed as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  } else {
+    fields = Object.fromEntries(new URLSearchParams(trimmed));
+  }
+  const str = (v: unknown): string | undefined =>
+    typeof v === "string" ? v : typeof v === "number" ? String(v) : undefined;
+  const action = str(fields.action);
+  const id = str(fields.id);
+  if (!action || !id) return null;
+  return {
+    action,
+    id,
+    email: str(fields.email),
+    datetime: str(fields.datetime),
+    endTime: str(fields.endTime),
+  };
+}
+
+// GET /api/v1/appointments/{id}. `endTime` is a time of day ("11:00am"), so
+// the end is computed from `datetime` plus `duration` minutes.
+export interface AcuityAppointment {
+  id?: number;
+  firstName?: string;
+  lastName?: string;
+  email?: string;
+  phone?: string;
+  datetime?: string;
+  duration?: string | number;
+  canceled?: boolean;
+}
+
+function acuityAction(action: string): string {
+  return action.startsWith("appointment.") ? action.slice("appointment.".length) : action;
+}
+
+// Whether the route must fetch the appointment before normalising.
+export function acuityActionNeedsAppointment(action: string): boolean {
+  return acuityAction(action) === "scheduled";
+}
+
+function toIso(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? undefined : new Date(ms).toISOString();
+}
+
 export function normalizeAcuityPayload(
-  body: unknown,
-  coachId: string
+  body: AcuityWebhookBody,
+  coachId: string,
+  appointment?: AcuityAppointment | null
 ): TCalendarEvent | null {
-  const p = body as AcuityPayload;
-  if (p.action !== "scheduled") return null;
+  if (acuityAction(body.action) !== "scheduled") return null;
+
+  const start = toIso(appointment?.datetime) ?? toIso(body.datetime);
+  // Without a real start time the prompt would fire right after booking; skip.
+  if (!start) return null;
+  const minutes = Number(appointment?.duration);
+  const end =
+    Number.isFinite(minutes) && minutes > 0
+      ? new Date(Date.parse(start) + minutes * 60_000).toISOString()
+      : toIso(body.endTime) ?? start;
+  const name = [appointment?.firstName, appointment?.lastName]
+    .map((x) => (typeof x === "string" ? x.trim() : ""))
+    .filter(Boolean)
+    .join(" ");
 
   return {
     provider: "acuity",
-    externalEventId: String(p.id),
+    externalEventId: body.id,
     coachId,
-    leadEmail: p.email,
+    leadEmail: appointment?.email || body.email,
+    leadName: name || undefined,
+    leadPhone: appointment?.phone || undefined,
     eventType: "booking_created",
-    eventStartAt: p.datetime ?? new Date().toISOString(),
-    eventEndAt: p.endTime ?? new Date().toISOString(),
-    rawPayload: body,
+    eventStartAt: start,
+    eventEndAt: end,
+    rawPayload: { webhook: body, appointment: appointment ?? null },
   };
 }
 
