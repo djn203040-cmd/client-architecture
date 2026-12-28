@@ -20,10 +20,14 @@ interface OAuthState {
   t: number;
 }
 
+// `typ` keeps a review link or another kind of state (same format, maybe the
+// same fallback secret) from passing as a Slack state (G-004).
+const STATE_TYP = "slack_oauth";
+
 export function signOAuthState(payload: OAuthState): string {
   const secret = process.env.SLACK_OAUTH_STATE_SECRET ?? process.env.JWT_REVIEW_SECRET ?? "";
   if (!secret) throw new Error("SLACK_OAUTH_STATE_SECRET (or JWT_REVIEW_SECRET fallback) not set");
-  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const encoded = Buffer.from(JSON.stringify({ ...payload, typ: STATE_TYP })).toString("base64url");
   const sig = createHmac("sha256", secret).update(encoded).digest("hex");
   return `${encoded}.${sig}`;
 }
@@ -41,9 +45,14 @@ export function verifyOAuthState(state: string): OAuthState | null {
   const b = Buffer.from(expected, "hex");
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as OAuthState;
-    if (Date.now() - parsed.t > 10 * 60 * 1000) return null; // 10-minute install window
-    return parsed;
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Partial<OAuthState> & {
+      typ?: unknown;
+    };
+    if (parsed.typ !== STATE_TYP || typeof parsed.coachId !== "string" || !parsed.coachId) return null;
+    if (typeof parsed.t !== "number" || !Number.isFinite(parsed.t)) return null;
+    const age = Date.now() - parsed.t;
+    if (age < -60_000 || age > 10 * 60 * 1000) return null; // 10-minute install window
+    return { coachId: parsed.coachId, t: parsed.t };
   } catch {
     return null;
   }
