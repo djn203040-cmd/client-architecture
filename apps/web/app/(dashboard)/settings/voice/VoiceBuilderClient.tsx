@@ -8,6 +8,7 @@ import { VoiceProfileCard } from "./VoiceProfileCard";
 import { VoiceRefineCard } from "./VoiceRefineCard";
 import { ExamplesList } from "./ExamplesList";
 import { useVoiceRules } from "./useVoiceRules";
+import { mergeReanalysis } from "@/lib/voice/merge-reanalysis";
 import { useDictionary } from "@/lib/i18n/provider";
 import type { TVoiceProfile } from "@client/shared/validators";
 
@@ -29,7 +30,9 @@ export function VoiceBuilderClient({
   const [profile, setProfile] = useState<TVoiceProfile | null>(initialVoiceModel);
   const [saving, setSaving] = useState(false);
 
-  async function onAnalyzed(result: TVoiceProfile) {
+  async function onAnalyzed(analyzed: TVoiceProfile) {
+    // Keep taught rules and never-say phrases across a re-analysis (G-052).
+    const result = mergeReanalysis(profile, analyzed);
     setProfile(result);
     setState("complete");
     if (variant === "onboarding") {
