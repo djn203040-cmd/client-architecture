@@ -35,6 +35,52 @@ describe("CAL-001..007: calendar adapter payload parsing", () => {
     expect(event!.leadEmail).toBe("lead@example.com");
   });
 
+  it("Calendly v2: reads email, event uri and times from the documented Invitee payload (G-073)", () => {
+    const event = normalizeCalendlyPayload(
+      {
+        event: "invitee.created",
+        created_at: "2026-04-20T09:00:00.000000Z",
+        payload: {
+          uri: "https://api.calendly.com/scheduled_events/EV1/invitees/INV1",
+          email: "lead@example.com",
+          name: "Anna Jensen",
+          status: "active",
+          rescheduled: false,
+          old_invitee: null,
+          new_invitee: null,
+          scheduled_event: {
+            uri: "https://api.calendly.com/scheduled_events/EV1",
+            start_time: "2026-05-01T10:00:00.000000Z",
+            end_time: "2026-05-01T10:30:00.000000Z",
+          },
+        },
+      },
+      COACH,
+    );
+    expect(event).not.toBeNull();
+    expect(event!.eventType).toBe("booking_created");
+    expect(event!.externalEventId).toBe("https://api.calendly.com/scheduled_events/EV1");
+    expect(event!.leadEmail).toBe("lead@example.com");
+    expect(event!.eventStartAt).toBe("2026-05-01T10:00:00.000000Z");
+    expect(event!.eventEndAt).toBe("2026-05-01T10:30:00.000000Z");
+  });
+
+  it("Calendly v2: no-show payload is an Invitee with the same event uri (G-073)", () => {
+    const event = normalizeCalendlyPayload(
+      {
+        event: "invitee_no_show.created",
+        payload: {
+          email: "lead@example.com",
+          no_show: { uri: "https://api.calendly.com/invitee_no_shows/NS1" },
+          scheduled_event: { uri: "https://api.calendly.com/scheduled_events/EV1" },
+        },
+      },
+      COACH,
+    );
+    expect(event!.eventType).toBe("no_show");
+    expect(event!.externalEventId).toBe("https://api.calendly.com/scheduled_events/EV1");
+  });
+
   it("Calendly: returns null for unrecognized event", () => {
     const event = normalizeCalendlyPayload(
       { event: "invitee.canceled", payload: { event: "X" } },

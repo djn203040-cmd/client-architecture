@@ -5,17 +5,41 @@ import type { TCalendarEvent } from "@client/shared/types";
 // Signature verification helpers, all use timingSafeEqual to prevent timing oracle (T-03-01)
 // ---------------------------------------------------------------------------
 
+// Calendly signs as `Calendly-Webhook-Signature: t=<unix seconds>,v1=<hex>`,
+// v1 = hex(HMAC-SHA256(signing_key, "<t>." + raw_body)), see
+// developer.calendly.com/docs/webhooks/overview. The timestamp is inside the
+// signed input, and deliveries older (or newer) than the tolerance are
+// rejected so a captured delivery cannot be replayed later.
+export const CALENDLY_SIGNATURE_TOLERANCE_SECONDS = 180;
+
 export function verifyCalendlySignature(
   rawBody: string,
   header: string | null,
-  secret: string
+  secret: string,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+  toleranceSeconds: number = CALENDLY_SIGNATURE_TOLERANCE_SECONDS
 ): boolean {
   if (!header) return false;
-  const expected = "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex");
-  const a = Buffer.from(header);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
+  let t: string | null = null;
+  const v1s: string[] = [];
+  for (const part of header.split(",")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const key = part.slice(0, eq).trim();
+    const value = part.slice(eq + 1).trim();
+    if (key === "t") t = value;
+    else if (key === "v1") v1s.push(value);
+  }
+  if (!t || !/^\d+$/.test(t) || v1s.length === 0) return false;
+  if (Math.abs(nowSeconds - Number(t)) > toleranceSeconds) return false;
+
+  const expected = Buffer.from(
+    createHmac("sha256", secret).update(`${t}.${rawBody}`).digest("hex")
+  );
+  return v1s.some((v1) => {
+    const given = Buffer.from(v1);
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  });
 }
 
 export function verifyCalComSignature(
@@ -74,10 +98,17 @@ export function verifySquareSignature(
 // Payload normalizers, return TCalendarEvent | null (null = unknown event type, ignore)
 // ---------------------------------------------------------------------------
 
+// Calendly webhook v2: for invitee.* and invitee_no_show.* the payload is an
+// Invitee object (email, name, uri, rescheduled, old_invitee, new_invitee,
+// scheduled_event { uri, start_time, end_time }). The older flat fields
+// (payload.event, payload.invitee.email, payload.start_time) are still read as
+// a fallback so the normaliser stays tolerant.
 interface CalendlyPayload {
-  event: string;
-  payload: {
-    event: string;
+  event?: string;
+  payload?: {
+    email?: string;
+    scheduled_event?: { uri?: string; start_time?: string; end_time?: string };
+    event?: string;
     invitee?: { email?: string };
     start_time?: string;
     end_time?: string;
@@ -96,14 +127,19 @@ export function normalizeCalendlyPayload(
   else if (eventType === "invitee.created") type = "booking_created";
   else return null;
 
+  const inv = p.payload ?? {};
+  const scheduled = inv.scheduled_event;
+  const externalEventId = scheduled?.uri ?? inv.event;
+  if (!externalEventId) return null;
+
   return {
     provider: "calendly",
-    externalEventId: p.payload.event,
+    externalEventId,
     coachId,
-    leadEmail: p.payload.invitee?.email,
+    leadEmail: inv.email ?? inv.invitee?.email,
     eventType: type,
-    eventStartAt: p.payload.start_time ?? new Date().toISOString(),
-    eventEndAt: p.payload.end_time ?? new Date().toISOString(),
+    eventStartAt: scheduled?.start_time ?? inv.start_time ?? new Date().toISOString(),
+    eventEndAt: scheduled?.end_time ?? inv.end_time ?? new Date().toISOString(),
     rawPayload: body,
   };
 }
