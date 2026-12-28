@@ -87,10 +87,15 @@ vi.mock("@/lib/supabase/admin", () => ({
 
 const mockHistoryList = vi.fn();
 const mockMessagesGet = vi.fn();
+const mockGetProfile = vi.fn();
 vi.mock("@/lib/gmail/client", () => ({
   getGmailClientForCoach: () =>
     Promise.resolve({
-      users: { history: { list: mockHistoryList }, messages: { get: mockMessagesGet } },
+      users: {
+        history: { list: mockHistoryList },
+        messages: { get: mockMessagesGet },
+        getProfile: mockGetProfile,
+      },
     }),
 }));
 
@@ -126,6 +131,7 @@ beforeEach(() => {
   };
   mockHistoryList.mockReset();
   mockMessagesGet.mockReset();
+  mockGetProfile.mockReset();
   mockHistoryList.mockResolvedValue({
     data: { historyId: "150", history: [{ messagesAdded: [{ message: { id: "in-1" } }] }] },
   });
@@ -192,5 +198,74 @@ describe("auto replies (G-019)", () => {
     const { eventsToFire } = await processHistoryUpdate("c1", "150");
 
     expect(eventsToFire).toHaveLength(1);
+  });
+});
+
+const notFound = () => Object.assign(new Error("Requested entity was not found."), { code: 404 });
+const storedBaseline = () =>
+  (tables.integrations![0]!.metadata as { last_history_id?: string }).last_history_id;
+
+describe("history sync (G-062)", () => {
+  beforeEach(() => {
+    tables.leads = [{ id: "l1", coach_id: "c1", email: "anna@x.dk", status: "in_sequence" }];
+  });
+
+  it("moves the baseline to the historyId Gmail returns, not the one passed in", async () => {
+    // The daily poll passes the stored baseline itself as the historyId.
+    mockHistoryList.mockResolvedValue({ data: { historyId: "180", history: [] } });
+
+    await processHistoryUpdate("c1", "100");
+
+    expect(storedBaseline()).toBe("180");
+  });
+
+  it("reads every page of history", async () => {
+    mockHistoryList
+      .mockResolvedValueOnce({ data: { historyId: "160", history: [], nextPageToken: "p2" } })
+      .mockResolvedValueOnce({
+        data: { historyId: "170", history: [{ messagesAdded: [{ message: { id: "in-2" } }] }] },
+      });
+    mockMessagesGet.mockResolvedValue(gmailMsg({ id: "in-2", from: "anna@x.dk" }));
+
+    const { eventsToFire } = await processHistoryUpdate("c1", "150");
+
+    expect(mockHistoryList).toHaveBeenCalledTimes(2);
+    expect(mockHistoryList.mock.calls[1]![0]).toMatchObject({ pageToken: "p2", startHistoryId: "100" });
+    expect(eventsToFire).toHaveLength(1);
+    expect(storedBaseline()).toBe("170");
+  });
+
+  it("skips a message that was deleted before it could be read", async () => {
+    mockHistoryList.mockResolvedValue({
+      data: {
+        historyId: "150",
+        history: [{ messagesAdded: [{ message: { id: "gone" } }, { message: { id: "in-1" } }] }],
+      },
+    });
+    mockMessagesGet.mockImplementation(({ id }: { id: string }) =>
+      id === "gone" ? Promise.reject(notFound()) : Promise.resolve(gmailMsg({ id, from: "anna@x.dk" })),
+    );
+
+    const { eventsToFire } = await processHistoryUpdate("c1", "150");
+
+    expect(eventsToFire).toHaveLength(1);
+    expect(storedBaseline()).toBe("150");
+  });
+
+  it("re-baselines to the mailbox's current historyId after a stale baseline 404", async () => {
+    mockHistoryList.mockRejectedValue(notFound());
+    mockGetProfile.mockResolvedValue({ data: { emailAddress: "coach@x.dk", historyId: "900" } });
+
+    // Poll path: the passed id is the stale stored baseline itself.
+    await processHistoryUpdate("c1", "100");
+
+    expect(storedBaseline()).toBe("900");
+  });
+
+  it("does not advance the baseline when a message read fails for another reason", async () => {
+    mockMessagesGet.mockRejectedValue(Object.assign(new Error("backend"), { code: 500 }));
+
+    await expect(processHistoryUpdate("c1", "150")).rejects.toThrow("backend");
+    expect(storedBaseline()).toBe("100");
   });
 });

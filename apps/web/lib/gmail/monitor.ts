@@ -3,6 +3,7 @@ import { adminClient } from "@/lib/supabase/admin";
 import { getGmailClientForCoach } from "./client";
 import { extractHeader, extractBody } from "./thread";
 import { isBounceMessage } from "./bounce-detector";
+import type { gmail_v1 } from "googleapis";
 import { LEAD_REPLIED, LEAD_BOUNCED } from "@client/shared/constants/events";
 // NO Inngest import, this module has no side effects beyond DB writes
 
@@ -18,6 +19,9 @@ function isHistoryNotFoundError(e: unknown): boolean {
   const err = e as { code?: number | string; status?: string; response?: { status?: number } };
   return err.code === 404 || err.code === "404" || err.status === "NOT_FOUND" || err.response?.status === 404;
 }
+
+/** Upper bound on history pages per run; a page holds up to 100 records. */
+const MAX_HISTORY_PAGES = 50;
 
 export interface InngestEvent {
   name: string;
@@ -169,46 +173,87 @@ export async function processHistoryUpdate(
   const meta = integration?.metadata as { last_history_id?: string } | null;
   const startHistoryId = meta?.last_history_id ?? historyId;
 
-  const historyResponse = await gmail.users.history
-    .list({
-      userId: "me",
-      startHistoryId,
-      historyTypes: ["messageAdded"],
-      labelId: "INBOX",
-    })
-    .catch((e: unknown) => {
-      // Stale baseline: Gmail purged history past startHistoryId (404 notFound).
-      // Re-throw anything else; null signals the caller to re-baseline below.
-      if (isHistoryNotFoundError(e)) return null;
-      throw e;
-    });
+  // G-062: read every page, and remember the mailbox's current historyId that
+  // Gmail returns, so the next run starts after what this run has seen (the
+  // daily poll passes the stored baseline itself as `historyId`).
+  const messages: gmail_v1.Schema$HistoryMessageAdded[] = [];
+  let latestHistoryId: string | null = null;
+  let pageToken: string | undefined;
+  let stale = false;
+  for (let page = 0; page < MAX_HISTORY_PAGES; page++) {
+    const historyResponse = await gmail.users.history
+      .list({
+        userId: "me",
+        startHistoryId,
+        historyTypes: ["messageAdded"],
+        labelId: "INBOX",
+        ...(pageToken ? { pageToken } : {}),
+      })
+      .catch((e: unknown) => {
+        // Stale baseline: Gmail purged history past startHistoryId (404 notFound).
+        // Re-throw anything else; null signals the re-baseline below.
+        if (isHistoryNotFoundError(e)) return null;
+        throw e;
+      });
+    if (historyResponse === null) {
+      stale = true;
+      break;
+    }
+    for (const h of historyResponse.data.history ?? []) {
+      messages.push(...(h.messagesAdded ?? []));
+    }
+    latestHistoryId = historyResponse.data.historyId ?? latestHistoryId;
+    pageToken = historyResponse.data.nextPageToken ?? undefined;
+    if (!pageToken) break;
+  }
 
-  if (historyResponse === null) {
-    // Re-baseline to this push's current historyId so future pushes query from a
-    // valid point, and skip this delta (it's unrecoverable, Gmail no longer has
-    // it). Without this the 404 strands the monitor: the baseline never advances,
-    // so every subsequent push replays the same doomed query.
+  if (pageToken && !stale) {
+    console.error("[monitor] history longer than the page cap; the rest is skipped", {
+      coachId,
+      pages: MAX_HISTORY_PAGES,
+    });
+  }
+
+  if (stale) {
+    // Re-baseline to the mailbox's current historyId so future runs query from
+    // a valid point, and skip this delta (Gmail no longer has it). The passed
+    // historyId is not enough: on the poll path it IS the stale baseline, so
+    // writing it back would leave the poll stuck on the same 404 for good.
+    let current = historyId;
+    try {
+      const profile = await gmail.users.getProfile({ userId: "me" });
+      current = profile.data.historyId ?? historyId;
+    } catch (e) {
+      console.error("[monitor] getProfile failed while re-baselining", {
+        coachId,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
     await adminClient
       .from("integrations")
-      .update({ metadata: { ...(meta ?? {}), last_history_id: historyId } })
+      .update({ metadata: { ...(meta ?? {}), last_history_id: current } })
       .eq("coach_id", coachId)
       .eq("provider", "gmail");
     return { eventsToFire: [] };
   }
-
-  const historyItems = historyResponse.data.history ?? [];
-  const messages = historyItems.flatMap((h) => h.messagesAdded ?? []);
 
   for (const { message } of messages) {
     if (!message?.id) continue;
 
     // format:full so we capture the inbound body + threadId once, here, the
     // reply generator reads it back from email_events instead of re-scraping.
-    const msg = await gmail.users.messages.get({
-      userId: "me",
-      id: message.id,
-      format: "full",
-    });
+    // G-062: a message deleted since the history entry 404s; skip only that one.
+    const msg = await gmail.users.messages
+      .get({
+        userId: "me",
+        id: message.id,
+        format: "full",
+      })
+      .catch((e: unknown) => {
+        if (isHistoryNotFoundError(e)) return null;
+        throw e;
+      });
+    if (msg === null) continue;
 
     const headers = msg.data.payload?.headers ?? [];
     const fromAddress = extractHeader(headers, "from");
@@ -348,7 +393,7 @@ export async function processHistoryUpdate(
     .update({
       metadata: {
         ...(meta ?? {}),
-        last_history_id: historyId,
+        last_history_id: latestHistoryId ?? historyId,
       },
     })
     .eq("coach_id", coachId)
