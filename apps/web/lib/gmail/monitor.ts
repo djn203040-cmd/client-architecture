@@ -29,6 +29,35 @@ function senderEmailOf(fromHeader: string): string {
   return (fromHeader.match(/<([^>]+)>/)?.[1] ?? fromHeader).trim().toLowerCase();
 }
 
+/** Escape LIKE wildcards so user controlled text matches only itself. */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+/**
+ * The coach's lead for a sender address, case-insensitive (G-025). Lead emails
+ * are stored as typed ("Anna@X.dk") while the sender is lowercased. ILIKE with
+ * escaped wildcards is a case-insensitive equality; the exact compare in code
+ * is the final word. When case variants of one address exist as separate
+ * leads, the one in an active sequence wins.
+ */
+async function findLeadBySender(
+  coachId: string,
+  senderEmail: string,
+): Promise<{ id: string; status: string } | null> {
+  const { data } = await adminClient
+    .from("leads")
+    .select("id, status, email")
+    .eq("coach_id", coachId)
+    .ilike("email", escapeLike(senderEmail))
+    .limit(20);
+  const matches = (data ?? []).filter(
+    (l) => typeof l.email === "string" && l.email.trim().toLowerCase() === senderEmail,
+  );
+  const lead = matches.find((l) => l.status === "in_sequence") ?? matches[0];
+  return lead ? { id: lead.id, status: lead.status } : null;
+}
+
 /**
  * Persist an inbound reply as a `received` email_events row, exactly once. The
  * partial unique index (coach_id, gmail_message_id) WHERE event_type='received'
@@ -248,12 +277,7 @@ export async function processHistoryUpdate(
     // D-22: Inbound email from known lead NOT in active sequence → surface intake card
     if (fromAddress) {
       if (senderEmail) {
-        const { data: lead } = await adminClient
-          .from("leads")
-          .select("id, status")
-          .eq("coach_id", coachId)
-          .eq("email", senderEmail)
-          .maybeSingle();
+        const lead = await findLeadBySender(coachId, senderEmail);
 
         if (lead && lead.status === "in_sequence") {
           // D-18: Fresh email (no In-Reply-To) from in_sequence lead → treat as reply
