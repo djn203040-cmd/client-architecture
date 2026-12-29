@@ -58,7 +58,7 @@ export interface TDraftOutcome {
  * Pure helper: given a coach's autonomous mode, return the terminal draft status
  * and the Inngest events to fire after generation completes.
  *   mode_a  → approved, fire send_via_gmail immediately
- *   mode_b  → pending, start 24h auto-send timer
+ *   mode_b  → pending, start 24h auto-send timer + notify coach on all channels
  *   off/null → pending, start follow-up CTA + notify coach on all channels
  */
 export function buildDraftOutcome(
@@ -82,7 +82,18 @@ export function buildDraftOutcome(
     ).toISOString();
     return {
       status: "pending",
-      events: [{ name: "draft/created_mode_b", data: { draftId, coachId, scheduledSendAt } }],
+      events: [
+        { name: "draft/created_mode_b", data: { draftId, coachId, scheduledSendAt } },
+        // G-045: tell the coach before the draft sends itself in 24 h.
+        {
+          name: "notification/draft_ready",
+          data: {
+            coachId,
+            eventType: "draft_ready",
+            payload: { draftId, leadName, confidenceLevel },
+          },
+        },
+      ],
     };
   }
 

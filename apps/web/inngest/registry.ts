@@ -15,6 +15,7 @@ import { callOutcomePoller } from "@/inngest/functions/call-outcome-poller";
 import { dueDraftReconciler } from "@/inngest/functions/due-draft-reconciler";
 import { calendarHealthCheck } from "@/inngest/functions/calendar-health-check";
 import { doNotContactPurge } from "@/inngest/functions/do-not-contact-purge";
+import { sequenceStopOnBooking } from "@/inngest/functions/sequence-stop-on-booking";
 
 /**
  * The single source of truth for every Inngest function served at /api/inngest.
@@ -45,4 +46,5 @@ export const inngestFunctions = [
   dueDraftReconciler,
   calendarHealthCheck,
   doNotContactPurge,
+  sequenceStopOnBooking,
 ];

@@ -4,7 +4,11 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { adminClient } from "@/lib/supabase/admin";
 import { inngest } from "@/inngest/client";
-import { LEAD_NO_SHOW, LEAD_MANUALLY_ENROLLED } from "@client/shared/constants/events";
+import {
+  LEAD_NO_SHOW,
+  LEAD_MANUALLY_ENROLLED,
+  LEAD_CALL_COMPLETED,
+} from "@client/shared/constants/events";
 
 const DismissSchema = z.object({
   action: z.enum(["closed", "start_follow_up", "rescheduled", "enroll", "dismiss"]),
@@ -55,6 +59,13 @@ export async function POST(
   }
 
   if (action === "start_follow_up" && leadId) {
+    // G-084: lead/call_completed is what starts the call completed sequence;
+    // lead/manually_enrolled alone started nothing.
+    await inngest.send({
+      id: `call-followup-${leadId}-${Date.now()}`,
+      name: LEAD_CALL_COMPLETED,
+      data: { coachId: user.id, leadId, triggeredBy: "pending_action" },
+    });
     await inngest.send({
       id: `manual-enroll-${leadId}-${Date.now()}`,
       name: LEAD_MANUALLY_ENROLLED,

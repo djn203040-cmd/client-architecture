@@ -2,6 +2,7 @@ import "server-only";
 import { inngest } from "@/inngest/client";
 import { adminClient } from "@/lib/supabase/admin";
 import { CRON_RECONCILE_DUE_SENDS } from "@client/shared/constants/events";
+import { runPreSendSafetyCheck } from "@/inngest/functions/sequence-step";
 // Threshold is shared with the /admin stuck-sends surface so the two agree on
 // what "stuck" means. See packages/shared/src/constants/sends.ts.
 import { stuckSendingCutoff } from "@client/shared/constants/sends";
@@ -50,7 +51,7 @@ export async function dueDraftReconcilerHandler({
   const stranded = await step.run("select-stranded", async () => {
     const { data } = await adminClient
       .from("drafts")
-      .select("id, coach_id")
+      .select("id, coach_id, lead_id, sequence_id")
       .in("status", ["approved", "edited"])
       .not("scheduled_send_at", "is", null)
       .lte("scheduled_send_at", new Date().toISOString());
@@ -66,6 +67,24 @@ export async function dueDraftReconcilerHandler({
   }
 
   for (const draft of stranded) {
+    // G-024: a draft the pre-send check blocks (lead unsendable, sequence no
+    // longer active) would be re-emitted every 10 minutes forever and go out
+    // at a random time if the block ever cleared. Cancel it instead.
+    const blocked = await step.run(`safety-check-${draft.id}`, () =>
+      runPreSendSafetyCheck(draft.lead_id as string, draft.sequence_id as string | null),
+    );
+    if (blocked) {
+      await step.run(`cancel-blocked-${draft.id}`, async () => {
+        await adminClient
+          .from("drafts")
+          .update({ status: "cancelled" })
+          .eq("id", draft.id)
+          .eq("coach_id", draft.coach_id)
+          .in("status", ["approved", "edited"]);
+      });
+      console.warn(`[due-draft-reconciler] cancelled blocked draft ${draft.id}: ${blocked}`);
+      continue;
+    }
     await step.sendEvent(`send-${draft.id}`, {
       name: "draft/send_via_gmail",
       data: { draftId: draft.id, coachId: draft.coach_id, source: "sequence_scheduled" },

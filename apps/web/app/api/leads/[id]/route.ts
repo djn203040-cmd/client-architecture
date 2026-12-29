@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { adminClient } from "@/lib/supabase/admin";
 import { writeAuditLog } from "@/lib/audit/log";
+import { cancelActiveSequencesForLead } from "@/lib/sequences/cancel-active";
 import { UpdateLeadSchema } from "@client/shared/validators";
 import { shouldLogNoteEvent } from "@/lib/leads/note-event";
 
@@ -57,6 +58,13 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       payload: { from: existing.status, to: parsed.data.status },
       triggered_by: "coach",
     });
+  }
+
+  // G-015: a converted or lost lead must not keep getting the sales sequence.
+  // The lead was read through the coach's RLS client above, and the helper is
+  // scoped to this coach's rows.
+  if (parsed.data.status === "converted" || parsed.data.status === "lost") {
+    await cancelActiveSequencesForLead(user.id, id);
   }
 
   if (

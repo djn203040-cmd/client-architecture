@@ -29,7 +29,7 @@ describe("buildDraftOutcome (04-08 draft dispatch branching)", () => {
 
     it("fires draft/created_mode_b with scheduledSendAt 24h after now", () => {
       const { events } = buildDraftOutcome("mode_b", DRAFT_ID, COACH_ID, LEAD_NAME, "high", NOW);
-      expect(events).toHaveLength(1);
+      expect(events).toHaveLength(2);
       expect(events[0]!.name).toBe("draft/created_mode_b");
 
       const { scheduledSendAt } = events[0]!.data as { scheduledSendAt: string };
@@ -40,6 +40,19 @@ describe("buildDraftOutcome (04-08 draft dispatch branching)", () => {
     it("includes draftId and coachId in mode_b event", () => {
       const { events } = buildDraftOutcome("mode_b", DRAFT_ID, COACH_ID, LEAD_NAME, "low", NOW);
       expect(events[0]!.data).toMatchObject({ draftId: DRAFT_ID, coachId: COACH_ID });
+    });
+
+    // G-045: the coach is told about a Mode B draft before it sends itself in
+    // 24 h, on every enabled channel, like the manual path.
+    it("also fires notification/draft_ready, and no manual follow-up ladder", () => {
+      const { events } = buildDraftOutcome("mode_b", DRAFT_ID, COACH_ID, LEAD_NAME, "low", NOW);
+      const notif = events.find((e) => e.name === "notification/draft_ready");
+      expect(notif?.data).toMatchObject({
+        coachId: COACH_ID,
+        eventType: "draft_ready",
+        payload: { draftId: DRAFT_ID, leadName: LEAD_NAME, confidenceLevel: "low" },
+      });
+      expect(events.map((e) => e.name)).not.toContain("draft/created_pending");
     });
   });
 

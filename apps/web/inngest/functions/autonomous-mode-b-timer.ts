@@ -48,6 +48,26 @@ export async function autonomousModeBTimerHandler({
     return { cancelled: true, reason: `not_pending:${draft?.status ?? "missing"}` };
   }
 
+  // G-041: the coach may have switched autonomy off while this timer slept.
+  // Only auto approve while still in mode_b; otherwise leave the draft pending
+  // and hand it to the manual ladder (24 h reminder, then HOLD).
+  const mode = await step.run("verify-still-mode-b", async () => {
+    const { data } = await adminClient
+      .from("coaches")
+      .select("autonomous_mode")
+      .eq("id", coachId)
+      .single();
+    return (data?.autonomous_mode as string | null | undefined) ?? "off";
+  });
+  if (mode !== "mode_b") {
+    const createdAt = await step.run("handoff-created-at", () => new Date().toISOString());
+    await step.sendEvent("handoff-to-manual-ladder", {
+      name: "draft/created_pending",
+      data: { draftId, coachId, createdAt },
+    });
+    return { cancelled: true, reason: `mode_changed:${mode}` };
+  }
+
   const blocked = await step.run("safety-check", () =>
     runPreSendSafetyCheck(draft.lead_id as string, draft.sequence_id as string),
   );
