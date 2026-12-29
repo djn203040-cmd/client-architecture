@@ -22,17 +22,26 @@ export const gmailWatch = inngest.createFunction(
       const renewalThreshold = new Date(Date.now() + 48 * 60 * 60 * 1000);
       if (expiresAt && expiresAt > renewalThreshold) continue;
 
-      await step.run(`renew-watch-${coach_id}`, async () => {
-        try {
-          await setupGmailWatch(coach_id);
-        } catch (e) {
-          if (isInvalidGrantError(e)) {
-            await handleInvalidGrant(coach_id);
-            return; // Don't rethrow, continue to next coach
+      // G-063: a step that still fails after its retries throws here. Catch it
+      // per coach so one broken mailbox never stops the renewals after it.
+      try {
+        await step.run(`renew-watch-${coach_id}`, async () => {
+          try {
+            await setupGmailWatch(coach_id);
+          } catch (e) {
+            if (isInvalidGrantError(e)) {
+              await handleInvalidGrant(coach_id);
+              return; // Don't rethrow, continue to next coach
+            }
+            throw e;
           }
-          throw e;
-        }
-      });
+        });
+      } catch (e) {
+        console.error("[gmail-watch] renewal failed; continuing with the next coach", {
+          coachId: coach_id,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
     }
 
     return { renewed: coaches.length };

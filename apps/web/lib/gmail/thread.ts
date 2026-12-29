@@ -15,15 +15,67 @@ export function decodeBody(data: string): string {
   return Buffer.from(data, "base64url").toString("utf8");
 }
 
-export function extractBody(payload: gmail_v1.Schema$MessagePart): string {
-  if (payload.body?.data) {
-    return decodeBody(payload.body.data);
+/**
+ * Depth first search for the first inline part of a MIME type. Parts with a
+ * filename are attachments and are never read as the body.
+ */
+function findInlinePart(
+  part: gmail_v1.Schema$MessagePart,
+  mimeType: string,
+): gmail_v1.Schema$MessagePart | null {
+  if (part.filename) return null;
+  if (part.mimeType === mimeType && part.body?.data) return part;
+  for (const child of part.parts ?? []) {
+    const found = findInlinePart(child, mimeType);
+    if (found) return found;
   }
-  const parts = payload.parts ?? [];
-  const textPart = parts.find((p) => p.mimeType === "text/plain");
-  const htmlPart = parts.find((p) => p.mimeType === "text/html");
-  const part = textPart ?? htmlPart;
-  if (part?.body?.data) return decodeBody(part.body.data);
+  return null;
+}
+
+const HTML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+};
+
+/** Plain text from an HTML body: drops style/script, keeps line breaks. */
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<(style|script|head)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|tr|h[1-6]|blockquote)>/gi, "\n")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m: string, ent: string) => {
+      const lower = ent.toLowerCase();
+      if (lower.startsWith("#")) {
+        const code = lower.startsWith("#x")
+          ? parseInt(lower.slice(2), 16)
+          : parseInt(lower.slice(1), 10);
+        return Number.isInteger(code) && code > 0 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : m;
+      }
+      return HTML_ENTITIES[lower] ?? m;
+    })
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * The readable text of a message (G-056). Walks the whole MIME tree, so a
+ * reply with an attachment (multipart/mixed around multipart/alternative) is
+ * read too. Prefers text/plain; falls back to HTML with the tags stripped.
+ */
+export function extractBody(payload: gmail_v1.Schema$MessagePart): string {
+  const plain = findInlinePart(payload, "text/plain");
+  if (plain?.body?.data) return decodeBody(plain.body.data);
+  const html = findInlinePart(payload, "text/html");
+  if (html?.body?.data) return htmlToText(decodeBody(html.body.data));
+  if (!payload.filename && payload.body?.data) return decodeBody(payload.body.data);
   return "";
 }
 

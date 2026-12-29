@@ -15,6 +15,24 @@ export const bounceHandler = inngest.createFunction(
       fromAddress?: string;
     };
 
+    // G-089: the daily poll can replay a history window and re-emit the same
+    // bounce. Handle each bounce message once (keyed on the Gmail message id
+    // recorded in the email_bounced lead event), so the coach is not alerted
+    // again every day.
+    const alreadyHandled = await step.run("check-duplicate-bounce", async () => {
+      const { data } = await adminClient
+        .from("lead_events")
+        .select("id")
+        .eq("coach_id", coachId)
+        .eq("event_type", "email_bounced")
+        .eq("payload->>messageId", messageId)
+        .limit(1);
+      return (data?.length ?? 0) > 0;
+    });
+    if (alreadyHandled) {
+      return { ok: true, reason: "duplicate_bounce" };
+    }
+
     const bouncedEmail = await step.run("extract-bounced-email", async () => {
       try {
         const gmail = await getGmailClientForCoach(coachId);
