@@ -4,6 +4,7 @@ import { LEAD_BOUNCED } from "@client/shared/constants/events";
 import { getGmailClientForCoach } from "@/lib/gmail/client";
 import { extractBouncedEmail } from "@/lib/gmail/bounce-detector";
 import { extractHeader } from "@/lib/gmail/thread";
+import { escapeLike, normalizeEmail } from "@/lib/gmail/address";
 
 export const bounceHandler = inngest.createFunction(
   { id: "bounce-handler", triggers: [{ event: LEAD_BOUNCED }] },
@@ -58,13 +59,17 @@ export const bounceHandler = inngest.createFunction(
     }
 
     const lead = await step.run("find-lead", async () => {
+      // Case-insensitive: lead emails are stored as typed (G-091, like G-025).
+      const wanted = normalizeEmail(bouncedEmail);
       const { data } = await adminClient
         .from("leads")
         .select("id, status, email, name")
         .eq("coach_id", coachId)
-        .eq("email", bouncedEmail)
-        .maybeSingle();
-      return data;
+        .ilike("email", escapeLike(wanted))
+        .order("created_at", { ascending: true })
+        .limit(5);
+      const rows = (data ?? []) as { id: string; status: string; email: string; name: string }[];
+      return rows.find((r) => normalizeEmail(r.email) === wanted) ?? null;
     });
 
     if (!lead) {
