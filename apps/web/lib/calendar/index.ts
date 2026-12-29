@@ -126,6 +126,8 @@ interface CalendlyPayload {
     name?: string | null;
     first_name?: string | null;
     last_name?: string | null;
+    rescheduled?: boolean;
+    old_invitee?: string | null;
     scheduled_event?: { uri?: string; start_time?: string; end_time?: string };
     event?: string;
     invitee?: { email?: string };
@@ -142,11 +144,22 @@ export function normalizeCalendlyPayload(
   const eventType = p.event;
   let type: TCalendarEvent["eventType"] | null = null;
 
-  if (eventType === "invitee_no_show.created") type = "no_show";
-  else if (eventType === "invitee.created") type = "booking_created";
-  else return null;
-
   const inv = p.payload ?? {};
+  let previousExternalEventId: string | undefined;
+
+  // A reschedule arrives as invitee.canceled (rescheduled: true) on the old
+  // event plus invitee.created (old_invitee set) on a new event
+  // (developer.calendly.com/docs/webhooks/handling-reschedules). The canceled
+  // half is ignored; the created half moves the existing call to the new event.
+  if (eventType === "invitee_no_show.created") type = "no_show";
+  else if (eventType === "invitee.canceled") {
+    if (inv.rescheduled === true) return null;
+    type = "cancelled";
+  } else if (eventType === "invitee.created") {
+    previousExternalEventId = calendlyEventUriFromInvitee(inv.old_invitee);
+    type = previousExternalEventId ? "rescheduled" : "booking_created";
+  } else return null;
+
   const scheduled = inv.scheduled_event;
   const externalEventId = scheduled?.uri ?? inv.event;
   if (!externalEventId) return null;
@@ -160,14 +173,24 @@ export function normalizeCalendlyPayload(
     eventType: type,
     eventStartAt: scheduled?.start_time ?? inv.start_time ?? new Date().toISOString(),
     eventEndAt: scheduled?.end_time ?? inv.end_time ?? new Date().toISOString(),
+    ...(previousExternalEventId ? { previousExternalEventId } : {}),
     rawPayload: body,
   };
+}
+
+// Invitee URIs are .../scheduled_events/<event uuid>/invitees/<invitee uuid>;
+// the scheduled event URI is the part before /invitees/.
+function calendlyEventUriFromInvitee(inviteeUri: string | null | undefined): string | undefined {
+  if (typeof inviteeUri !== "string") return undefined;
+  const m = /^(.+\/scheduled_events\/[^/]+)\/invitees\/[^/]+\/?$/.exec(inviteeUri);
+  return m?.[1];
 }
 
 interface CalComPayload {
   triggerEvent: string;
   payload: {
     uid: string;
+    rescheduleUid?: string;
     attendees?: Array<{ email?: string; name?: string }>;
     startTime?: string;
     endTime?: string;
@@ -183,9 +206,21 @@ export function normalizeCalComPayload(
 
   if (p.triggerEvent === "BOOKING_NO_SHOW_UPDATED") type = "no_show";
   else if (p.triggerEvent === "BOOKING_CREATED") type = "booking_created";
+  else if (p.triggerEvent === "BOOKING_CANCELLED") type = "cancelled";
+  else if (p.triggerEvent === "BOOKING_RESCHEDULED") type = "rescheduled";
   else return null;
 
   const leadEmail = p.payload.attendees?.[0]?.email;
+  // On BOOKING_RESCHEDULED Cal.com gives the moved booking a new uid and
+  // carries the original one as rescheduleUid. Cal.com's public docs do not
+  // pin this down, so a missing or equal rescheduleUid is tolerated and the
+  // receiver also looks the call up by uid.
+  const previousExternalEventId =
+    type === "rescheduled" &&
+    typeof p.payload.rescheduleUid === "string" &&
+    p.payload.rescheduleUid !== p.payload.uid
+      ? p.payload.rescheduleUid
+      : undefined;
 
   return {
     provider: "cal_com",
@@ -196,6 +231,7 @@ export function normalizeCalComPayload(
     eventType: type,
     eventStartAt: p.payload.startTime ?? new Date().toISOString(),
     eventEndAt: p.payload.endTime ?? new Date().toISOString(),
+    ...(previousExternalEventId ? { previousExternalEventId } : {}),
     rawPayload: body,
   };
 }
@@ -260,7 +296,8 @@ function acuityAction(action: string): string {
 
 // Whether the route must fetch the appointment before normalising.
 export function acuityActionNeedsAppointment(action: string): boolean {
-  return acuityAction(action) === "scheduled";
+  const a = acuityAction(action);
+  return a === "scheduled" || a === "rescheduled";
 }
 
 function toIso(value: string | undefined): string | undefined {
@@ -274,7 +311,22 @@ export function normalizeAcuityPayload(
   coachId: string,
   appointment?: AcuityAppointment | null
 ): TCalendarEvent | null {
-  if (acuityAction(body.action) !== "scheduled") return null;
+  const action = acuityAction(body.action);
+  // `changed` is Acuity's catch-all and duplicates the specific actions; it is
+  // not subscribed and is ignored here.
+  if (action === "canceled" || (appointment?.canceled === true && action !== "changed")) {
+    const now = new Date().toISOString();
+    return {
+      provider: "acuity",
+      externalEventId: body.id,
+      coachId,
+      eventType: "cancelled",
+      eventStartAt: now,
+      eventEndAt: now,
+      rawPayload: { webhook: body, appointment: appointment ?? null },
+    };
+  }
+  if (action !== "scheduled" && action !== "rescheduled") return null;
 
   const start = toIso(appointment?.datetime) ?? toIso(body.datetime);
   // Without a real start time the prompt would fire right after booking; skip.
@@ -296,7 +348,7 @@ export function normalizeAcuityPayload(
     leadEmail: appointment?.email || body.email,
     leadName: name || undefined,
     leadPhone: appointment?.phone || undefined,
-    eventType: "booking_created",
+    eventType: action === "rescheduled" ? "rescheduled" : "booking_created",
     eventStartAt: start,
     eventEndAt: end,
     rawPayload: { webhook: body, appointment: appointment ?? null },
@@ -340,6 +392,7 @@ interface SquarePayload {
       booking?: {
         id?: string;
         start_at?: string;
+        status?: string;
         customer_id?: string;
       };
     };
@@ -353,12 +406,20 @@ export function normalizeSquarePayload(
   const p = body as SquarePayload;
   let type: TCalendarEvent["eventType"] | null = null;
 
-  if (p.type === "booking.created") type = "booking_created";
-  else if (p.type === "booking.updated") type = "rescheduled";
-  else return null;
-
   const booking = p.data?.object?.booking;
   if (!booking?.id) return null;
+
+  // Square booking statuses: PENDING, ACCEPTED, CANCELLED_BY_CUSTOMER,
+  // CANCELLED_BY_SELLER, DECLINED, NO_SHOW. booking.updated fires for any
+  // change; a non-cancel update is treated as a possible reschedule and the
+  // receiver drops it when the start time did not move.
+  const status = booking.status ?? "";
+  if (p.type === "booking.created") type = "booking_created";
+  else if (p.type === "booking.updated") {
+    if (status.startsWith("CANCELLED") || status === "DECLINED") type = "cancelled";
+    else if (status === "NO_SHOW") type = "no_show";
+    else type = "rescheduled";
+  } else return null;
 
   return {
     provider: "square",

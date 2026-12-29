@@ -5,6 +5,7 @@ import {
   normalizeCalComPayload,
   normalizeAcuityPayload,
   parseAcuityWebhookBody,
+  acuityActionNeedsAppointment,
   normalizeSetmorePayload,
   normalizeSquarePayload,
   normalizeMsBookingsPayload,
@@ -84,7 +85,7 @@ describe("CAL-001..007: calendar adapter payload parsing", () => {
 
   it("Calendly: returns null for unrecognized event", () => {
     const event = normalizeCalendlyPayload(
-      { event: "invitee.canceled", payload: { event: "X" } },
+      { event: "routing_form_submission.created", payload: { event: "X" } },
       COACH,
     );
     expect(event).toBeNull();
@@ -293,6 +294,132 @@ describe("CAL-001..007: calendar adapter payload parsing", () => {
         COACH,
       );
       expect(e!.leadName).toBeUndefined();
+    });
+  });
+
+  describe("G-042: cancellations and reschedules are mapped per provider", () => {
+    const EV_OLD = "https://api.calendly.com/scheduled_events/OLD";
+    const EV_NEW = "https://api.calendly.com/scheduled_events/NEW";
+
+    it("Calendly: invitee.canceled without rescheduled is a cancellation", () => {
+      const e = normalizeCalendlyPayload(
+        {
+          event: "invitee.canceled",
+          payload: { email: "a@b.com", rescheduled: false, scheduled_event: { uri: EV_OLD } },
+        },
+        COACH,
+      );
+      expect(e!.eventType).toBe("cancelled");
+      expect(e!.externalEventId).toBe(EV_OLD);
+    });
+
+    it("Calendly: the canceled half of a reschedule is ignored", () => {
+      const e = normalizeCalendlyPayload(
+        {
+          event: "invitee.canceled",
+          payload: {
+            rescheduled: true,
+            new_invitee: `${EV_NEW}/invitees/INV2`,
+            scheduled_event: { uri: EV_OLD },
+          },
+        },
+        COACH,
+      );
+      expect(e).toBeNull();
+    });
+
+    it("Calendly: invitee.created with old_invitee is a reschedule of the old event", () => {
+      const e = normalizeCalendlyPayload(
+        {
+          event: "invitee.created",
+          payload: {
+            email: "a@b.com",
+            old_invitee: `${EV_OLD}/invitees/INV1`,
+            scheduled_event: {
+              uri: EV_NEW,
+              start_time: "2026-05-02T10:00:00Z",
+              end_time: "2026-05-02T10:30:00Z",
+            },
+          },
+        },
+        COACH,
+      );
+      expect(e!.eventType).toBe("rescheduled");
+      expect(e!.externalEventId).toBe(EV_NEW);
+      expect(e!.previousExternalEventId).toBe(EV_OLD);
+      expect(e!.eventStartAt).toBe("2026-05-02T10:00:00Z");
+    });
+
+    it("Cal.com: BOOKING_CANCELLED and BOOKING_RESCHEDULED", () => {
+      const c = normalizeCalComPayload(
+        { triggerEvent: "BOOKING_CANCELLED", payload: { uid: "u1" } },
+        COACH,
+      );
+      expect(c!.eventType).toBe("cancelled");
+      expect(c!.externalEventId).toBe("u1");
+
+      const r = normalizeCalComPayload(
+        {
+          triggerEvent: "BOOKING_RESCHEDULED",
+          payload: {
+            uid: "u2",
+            rescheduleUid: "u1",
+            startTime: "2026-05-02T10:00:00Z",
+            endTime: "2026-05-02T10:30:00Z",
+          },
+        },
+        COACH,
+      );
+      expect(r!.eventType).toBe("rescheduled");
+      expect(r!.externalEventId).toBe("u2");
+      expect(r!.previousExternalEventId).toBe("u1");
+
+      const same = normalizeCalComPayload(
+        { triggerEvent: "BOOKING_RESCHEDULED", payload: { uid: "u1", rescheduleUid: "u1" } },
+        COACH,
+      );
+      expect(same!.previousExternalEventId).toBeUndefined();
+    });
+
+    it("Acuity: canceled and rescheduled actions, with or without the appointment. prefix", () => {
+      expect(normalizeAcuityPayload({ action: "canceled", id: "7" }, COACH)!.eventType).toBe(
+        "cancelled",
+      );
+      expect(
+        normalizeAcuityPayload({ action: "appointment.canceled", id: "7" }, COACH)!.eventType,
+      ).toBe("cancelled");
+      const r = normalizeAcuityPayload({ action: "rescheduled", id: "7" }, COACH, {
+        datetime: "2026-05-02T10:00:00+0000",
+        duration: "30",
+      });
+      expect(r!.eventType).toBe("rescheduled");
+      expect(r!.eventStartAt).toBe("2026-05-02T10:00:00.000Z");
+      expect(acuityActionNeedsAppointment("rescheduled")).toBe(true);
+      expect(acuityActionNeedsAppointment("canceled")).toBe(false);
+    });
+
+    it("Acuity: a scheduled delivery for an appointment already canceled is a cancellation", () => {
+      const e = normalizeAcuityPayload({ action: "scheduled", id: "7" }, COACH, {
+        datetime: "2026-05-02T10:00:00+0000",
+        canceled: true,
+      });
+      expect(e!.eventType).toBe("cancelled");
+    });
+
+    it("Square: booking.updated maps by booking status", () => {
+      const sq = (status: string) =>
+        normalizeSquarePayload(
+          {
+            type: "booking.updated",
+            data: { object: { booking: { id: "b1", status, start_at: "2026-05-02T10:00:00Z" } } },
+          },
+          COACH,
+        )!.eventType;
+      expect(sq("CANCELLED_BY_CUSTOMER")).toBe("cancelled");
+      expect(sq("CANCELLED_BY_SELLER")).toBe("cancelled");
+      expect(sq("DECLINED")).toBe("cancelled");
+      expect(sq("NO_SHOW")).toBe("no_show");
+      expect(sq("ACCEPTED")).toBe("rescheduled");
     });
   });
 
