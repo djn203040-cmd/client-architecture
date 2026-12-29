@@ -1,18 +1,18 @@
 # Bugs and gaps: The Client Architecture
 
 Must do: after a coach's sales call, draft the follow up sequence in the coach's own voice, hold every message for the coach's approval (or the chosen autonomous mode), and send it from the coach's own Gmail, with every coach's data kept apart; Daniel runs it for 5 to 10 coaches.
-Last run: 2026-12-29, fix run on top of the 10 find rounds of 2026-12-28: 1 fix pass plus 1 check round, stopped because the rest is blocked on decisions, migrations or prod access. Fixes are on branch `claude/gap-loop-2026-12-28` (not pushed, merged or deployed). Final checks on that branch: type check 0 errors, lint 0 errors (104 warnings, 87 before), unit 565 passed, security suite 55 passed, audit-types clean.
-Open: 55 (9 high, 29 medium, 17 low), 21 of them need a decision from Daniel. Fixed: 41 (on branch claude/gap-loop-2026-12-28, not merged or deployed).
+Last run: 2026-12-29, fix run on top of the 10 find rounds of 2026-12-28: 1 fix pass plus 1 check round, stopped because the rest is blocked on decisions, migrations or prod access. The fixes and the Cloudflare move are merged to main (PR #181, merge commit a823afb, 2026-12-29) but not deployed: the app stays offline until G-001. Checks: type check 0 errors, lint 0 errors, unit 565 passed, security suite 55 passed, audit-types clean; on GitHub every PR check passed (integration, E2E in Chromium, Firefox and Webkit) except the Vercel check (paused account), and CI on main is green.
+Open: 55 (9 high, 29 medium, 17 low), 21 of them need a decision from Daniel. Fixed: 41 (on main via PR #181, not deployed).
 
-Start here (open high, most harm first): G-001 offline, G-016 opt-out, G-017 sequences die on a Gmail error, G-012 held drafts cannot be approved, G-027 Next.js advisories and the Vercel wake on 2027-01-13, G-028/G-043 Microsoft Bookings and Square, G-003 vault purge, G-062 reply catch up after a gap.
+Start here (open high, most harm first): G-001 offline, G-016 opt-out, G-017 sequences die on a Gmail error, G-012 held drafts cannot be approved, G-027 remove the Vercel project before it wakes on 2027-01-13, G-028/G-043 Microsoft Bookings and Square, G-003 vault purge, G-062 reply catch up after a gap.
 
 ## Open
 
 ### G-001 [high] [gap] The product is offline on both domains
-- Where: DNS for theclientarchitecture.com and .dk (Cloudflare zones), Worker `client-architecture`, branch `claude/cloudflare` (not merged)
+- Where: DNS for theclientarchitecture.com and .dk (Cloudflare zones), Worker `client-architecture`, the Cloudflare setup (on main since PR #181, 2026-12-29)
 - What happens: a coach, lead or provider that opens theclientarchitecture.com gets HTTP 402 `x-vercel-error: DEPLOYMENT_DISABLED`; theclientarchitecture.dk does not resolve at all. So the dashboard, approval links in emails, unsubscribe links, tracking pixels, every webhook (calendars, Gmail push, Resend, Slack, Twilio) and the Inngest sync are all dead. The README and projects.json still call it live on theclientarchitecture.dk.
 - Proof (2026-12-28): `dig NS` shows both domains on elmo/jill.ns.cloudflare.com, so the nameserver move is done. `dig A theclientarchitecture.com` gives Cloudflare proxy IPs and `curl -I` gives 402 DEPLOYMENT_DISABLED (the scanned record to Vercel is still in the zone). `dig A theclientarchitecture.dk` and `www` give nothing. The Worker answers on workers.dev, but `/api/health` returns `supabase: down, "supabaseKey is required."` and `/api/inngest` returns 500: no secrets are set.
-- Solution: follow docs/CLOUDFLARE.md on `claude/cloudflare`: Daniel runs `scripts/cf-secrets.sh`; delete the Vercel record in the .com zone; Claude adds the Worker routes for both apexes and www, deploys, resyncs Inngest and checks `/api/health`; then merge the branch and remove the Vercel project before it wakes on 2027-01-13. (medium)
+- Solution: follow docs/CLOUDFLARE.md (on main): Daniel runs `scripts/cf-secrets.sh`; delete the Vercel record in the .com zone; Claude adds the Worker routes for both apexes and www, deploys, resyncs Inngest and checks `/api/health`; then remove the Vercel project before it wakes on 2027-01-13. (medium)
 - Status: needs decision: Daniel runs the secrets script and gives the go for routes and deploy. The OS task "move nameservers" can be closed as done; the rest is new.
 
 ### G-002 [medium] [gap] Migration purge_coach_secrets still not confirmed on prod
@@ -94,12 +94,12 @@ Start here (open high, most harm first): G-001 offline, G-016 opt-out, G-017 seq
 - Solution: move blocked drafts to `cancelled` (or a blocked status) with the reason. (small)
 - Status: needs decision: the reconciler now runs the pre-send check and cancels a blocked draft (reconciler-blocked-drafts.test.ts). A draft whose lead has no email still loops, and the coach is never told: there is no column for the reason and no notification type. Recommended: cancel it in send-via-gmail and add a coach notification.
 
-### G-027 [high] [gap] Main still ships Next.js with critical advisories, and the old Vercel deployment wakes on 2027-01-13
+### G-027 [high] [gap] The old Vercel deployment wakes on 2027-01-13 (the Next.js advisories are fixed on main)
 - Where: apps/web/package.json:38 (`next` 16.2.12 on main), Security workflow on main, Cloudflare zone for theclientarchitecture.com
 - What happens: `pnpm audit --prod` on main gives 82 advisories (6 critical, 21 high), five critical in Next.js (unauthenticated remote code execution in the image optimizer and in `next/og`, fixed from 16.3.3 to 16.4.1) and one in proxy-addr. The weekly Security workflow on main failed on 2026-12-15, 12-21 and 12-28. The fix (next 16.5.2 plus overrides) is on the unmerged branch `claude/cloudflare`. The .com zone still points at Vercel, so when the Vercel team unpauses on 2027-01-13 the old vulnerable deployment and its crons come back next to the Worker.
 - Proof: scratchpad audit.json; `gh run list --branch main`; `git show origin/claude/cloudflare:apps/web/package.json`.
-- Solution: merge `claude/cloudflare` after Daniel's look, and remove the Vercel project and its domains before 2027-01-13 (part of G-001). (small)
-- Status: needs decision: Daniel's OK to merge and to delete the Vercel project
+- Solution: remove the Vercel project and its domains before 2027-01-13 (part of G-001). (small)
+- Status: needs decision: partly fixed: Next.js 16.5.2 is on main (PR #181, 2026-12-29) and the Security workflow on main passes again. Still open: Daniel deletes the Vercel project before 2027-01-13.
 
 ### G-028 [high] [gap] Microsoft Bookings coaches never get a single lead
 - Where: apps/web/lib/calendar/providers.ts:240-245, apps/web/app/api/webhooks/calendar/ms-bookings/route.ts
