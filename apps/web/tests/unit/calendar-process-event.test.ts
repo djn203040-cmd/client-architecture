@@ -110,7 +110,7 @@ describe("processCalendarEvent reschedules (G-042)", () => {
     h.outcomes.push(outcome());
     await processCalendarEvent(ev({}));
     await processCalendarEvent(ev({ eventStartAt: "2026-05-03T10:00:00.000Z" }));
-    expect(h.outcomes[0].scheduled_at).toBe("2026-05-03T10:00:00.000Z");
+    expect(h.outcomes[0]?.scheduled_at).toBe("2026-05-03T10:00:00.000Z");
     expect(sentNames()).toHaveLength(4);
   });
 
@@ -148,7 +148,7 @@ describe("processCalendarEvent reschedules (G-042)", () => {
   it("leaves a call that already has an outcome alone", async () => {
     h.outcomes.push(outcome({ status: "resolved" }));
     await processCalendarEvent(ev({}));
-    expect(h.outcomes[0].status).toBe("resolved");
+    expect(h.outcomes[0]?.status).toBe("resolved");
     expect(h.send).not.toHaveBeenCalled();
   });
 });
@@ -157,13 +157,13 @@ describe("processCalendarEvent cancellations (G-042)", () => {
   it("cancels an open call and stops its prompt", async () => {
     h.outcomes.push(outcome());
     await processCalendarEvent(ev({ eventType: "cancelled" }));
-    expect(h.outcomes[0].status).toBe("cancelled");
+    expect(h.outcomes[0]?.status).toBe("cancelled");
     expect(sentNames()).toEqual(["calendar/cancelled"]);
   });
 
   it("does not overwrite a call that already has an outcome", async () => {
     h.outcomes.push(outcome({ status: "resolved" }));
     await processCalendarEvent(ev({ eventType: "cancelled" }));
-    expect(h.outcomes[0].status).toBe("resolved");
+    expect(h.outcomes[0]?.status).toBe("resolved");
   });
 });
