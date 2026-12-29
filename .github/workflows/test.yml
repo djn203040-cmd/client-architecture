@@ -162,12 +162,16 @@ jobs:
       - run: supabase db reset --no-seed
       - run: supabase db diff -f post_reset_diff
       - name: Fail if migrations drift
+        # `db diff -f` writes <timestamp>_post_reset_diff.sql, so the old fixed
+        # name never existed and the check could not fail (G-082).
         run: |
-          if [ -s "supabase/migrations/post_reset_diff.sql" ]; then
-            echo "FAIL: db diff after reset is non-empty"
-            cat supabase/migrations/post_reset_diff.sql
-            exit 1
-          fi
+          for f in supabase/migrations/*_post_reset_diff.sql supabase/migrations/post_reset_diff.sql; do
+            if [ -s "$f" ]; then
+              echo "FAIL: db diff after reset is non-empty ($f)"
+              cat "$f"
+              exit 1
+            fi
+          done
       - name: Check orphans
         run: |
           orphan_count=$(supabase db query --file scripts/check-orphans.sql 2>/dev/null | grep -c '|' || true)

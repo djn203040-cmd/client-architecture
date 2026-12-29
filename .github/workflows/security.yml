@@ -91,7 +91,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Run security test suite
-        run: pnpm --filter web vitest run --dir apps/web/tests/security
+        # `exec`: web has no "vitest" script, so the old command ran nothing (G-082).
+        run: pnpm --filter web exec vitest run tests/security
         env:
           NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
           NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder
