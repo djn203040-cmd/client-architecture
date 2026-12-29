@@ -56,7 +56,7 @@ export async function sendEmail(
 
       const { data: draft } = await adminClient
         .from("drafts")
-        .select("id, review_token_nonce, body, subject")
+        .select("id, review_token_nonce, body, subject, followup_count")
         .eq("id", payload.draftId)
         .single();
 
@@ -69,10 +69,13 @@ export async function sendEmail(
       });
       const reviewUrl = buildReviewUrl(token);
 
+      // G-048: choose by followup_count, like SMS and WhatsApp. The 24 h
+      // reminder is sent with eventType draft_ready after followup_count is
+      // bumped; a lead reply draft is new (followup_count 0).
       const builder =
-        eventType === "draft_ready"
-          ? buildDraftReadyEmail
-          : buildDraftFollowupEmail;
+        ((draft.followup_count as number | null) ?? 0) >= 1
+          ? buildDraftFollowupEmail
+          : buildDraftReadyEmail;
 
       templateOut = builder({
         leadName: payload.leadName ?? "your lead",
