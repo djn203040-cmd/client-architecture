@@ -10,7 +10,7 @@ vi.mock("@/lib/supabase/server", () => ({
     const makeChain = (table: string) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test stub
       const chain: any = {};
-      for (const m of ["select", "update", "insert", "eq"]) chain[m] = vi.fn(() => chain);
+      for (const m of ["select", "update", "insert", "eq", "gte", "limit"]) chain[m] = vi.fn(() => chain);
       chain.maybeSingle = vi.fn(async () =>
         table === "leads" ? { data: { status: state.existingStatus }, error: null } : { data: null, error: null },
       );
