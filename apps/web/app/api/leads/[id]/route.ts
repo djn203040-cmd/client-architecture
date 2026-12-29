@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { adminClient } from "@/lib/supabase/admin";
 import { writeAuditLog } from "@/lib/audit/log";
 import { UpdateLeadSchema } from "@client/shared/validators";
+import { shouldLogNoteEvent } from "@/lib/leads/note-event";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -27,7 +28,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     return NextResponse.json({ error: "Invalid input", details: parsed.error.issues }, { status: 400 });
   }
 
-  const { data: existing } = await supabase.from("leads").select("status").eq("id", id).maybeSingle();
+  const { data: existing } = await supabase.from("leads").select("status, coach_notes").eq("id", id).maybeSingle();
   if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   // STATE-007: setting status='do_not_contact' must also flip do_not_contact flag
@@ -58,7 +59,10 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     });
   }
 
-  if (parsed.data.coach_notes !== undefined) {
+  if (
+    parsed.data.coach_notes !== undefined &&
+    (await shouldLogNoteEvent(supabase, id, existing.coach_notes, parsed.data.coach_notes))
+  ) {
     await supabase.from("lead_events").insert({
       lead_id: id,
       coach_id: user.id,
