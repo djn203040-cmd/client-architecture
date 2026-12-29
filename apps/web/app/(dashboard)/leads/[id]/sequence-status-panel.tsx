@@ -8,6 +8,7 @@ import type { TLeadStatus } from "@client/shared/types";
 import { isTerminalState } from "@client/shared";
 import type { TSequenceView, TSequenceStepTone } from "@/lib/sequences/progress";
 import { useDictionary } from "@/lib/i18n/provider";
+import { trackForLeadStatus } from "@/lib/sequences/track-for-status";
 
 // Accent colour for the current step's status line, by tone.
 const TONE_CLASS: Record<TSequenceStepTone, string> = {
@@ -43,7 +44,8 @@ export function SequenceStatusPanel({
       const r = await fetch("/api/sequences/enroll", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ leadId, track: "no_show" }),
+        // G-022: the track follows the lead status (call happened or no-show).
+        body: JSON.stringify({ leadId, track: trackForLeadStatus(status) }),
       });
       if (!r.ok) {
         toast.error(t.leads.sequenceStatus.startError);
