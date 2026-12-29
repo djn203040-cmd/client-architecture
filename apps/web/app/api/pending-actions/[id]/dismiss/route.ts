@@ -4,6 +4,7 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { adminClient } from "@/lib/supabase/admin";
 import { inngest } from "@/inngest/client";
+import { cancelActiveSequencesForLead } from "@/lib/sequences/cancel-active";
 import {
   LEAD_NO_SHOW,
   LEAD_MANUALLY_ENROLLED,
@@ -48,7 +49,10 @@ export async function POST(
   const leadId = pendingAction.lead_id;
 
   if (action === "closed" && leadId) {
-    await adminClient.from("leads").update({ status: "converted" }).eq("id", leadId);
+    // G-092: same as the lead PATCH route (G-015), a converted lead stops
+    // getting the sales sequence; the update is scoped to this coach.
+    await cancelActiveSequencesForLead(user.id, leadId);
+    await adminClient.from("leads").update({ status: "converted" }).eq("id", leadId).eq("coach_id", user.id);
     await adminClient.from("lead_events").insert({
       lead_id: leadId,
       coach_id: user.id,
