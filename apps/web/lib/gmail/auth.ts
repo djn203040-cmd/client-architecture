@@ -14,6 +14,7 @@ import { google } from "googleapis";
 interface GmailOAuthState {
   coachId: string;
   t: number;
+  typ: "gmail_oauth";
 }
 
 function gmailStateSecret(): string {
@@ -27,7 +28,7 @@ function gmailStateSecret(): string {
 }
 
 export function signGmailOAuthState(coachId: string): string {
-  const payload: GmailOAuthState = { coachId, t: Date.now() };
+  const payload: GmailOAuthState = { coachId, t: Date.now(), typ: "gmail_oauth" };
   const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const sig = createHmac("sha256", gmailStateSecret()).update(encoded).digest("hex");
   return `${encoded}.${sig}`;
@@ -50,12 +51,21 @@ export function verifyGmailOAuthState(state: string): GmailOAuthState | null {
   const b = Buffer.from(expected, "hex");
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as GmailOAuthState;
-    if (!parsed.coachId || Date.now() - parsed.t > 10 * 60 * 1000) return null;
-    return parsed;
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Partial<GmailOAuthState>;
+    // typ + numeric t: a review link signed with the same fallback secret has
+    // neither, so it can never pass as an OAuth state (G-004).
+    if (parsed.typ !== "gmail_oauth" || typeof parsed.coachId !== "string" || !parsed.coachId) return null;
+    if (!isFreshStateTime(parsed.t)) return null;
+    return { coachId: parsed.coachId, t: parsed.t, typ: parsed.typ };
   } catch {
     return null;
   }
+}
+
+function isFreshStateTime(t: unknown): t is number {
+  if (typeof t !== "number" || !Number.isFinite(t)) return false;
+  const age = Date.now() - t;
+  return age >= -60_000 && age <= 10 * 60 * 1000;
 }
 
 export const REQUIRED_GMAIL_SCOPES = [

@@ -1,6 +1,13 @@
 import "server-only";
-import { adminClient } from "@/lib/supabase/admin";
-import { verifyAcuitySignature, normalizeAcuityPayload } from "@/lib/calendar";
+import { checkCalendarReceiver } from "@/lib/calendar/active-provider";
+import {
+  verifyAcuitySignature,
+  normalizeAcuityPayload,
+  parseAcuityWebhookBody,
+  acuityActionNeedsAppointment,
+  type AcuityAppointment,
+} from "@/lib/calendar";
+import { fetchAcuityAppointment } from "@/lib/calendar/acuity-appointment";
 import { verifyUrlTokenIfProvisioned } from "@/lib/calendar/webhook-secrets";
 import { processCalendarEvent } from "@/lib/calendar/process-event";
 
@@ -34,11 +41,35 @@ export async function POST(request: Request) {
   );
   if (!tokenOk) return new Response("Unauthorized", { status: 401 });
 
-  // Verify coach exists (T-07-01)
-  const { data: coach } = await adminClient.from("coaches").select("id").eq("id", coachId).maybeSingle();
-  if (!coach) return new Response("Coach not found", { status: 400 });
+  // Verify coach exists (T-07-01) and that this is the coach's active
+  // calendar (G-077): a switched or disconnected calendar's events are
+  // acknowledged and dropped so the provider stops retrying.
+  const receiver = await checkCalendarReceiver(coachId, "acuity");
+  if (receiver === "no_coach") return new Response("Coach not found", { status: 400 });
+  if (receiver === "inactive") return new Response("OK", { status: 200 });
 
-  const event = normalizeAcuityPayload(JSON.parse(rawBody), coachId);
+  // Acuity posts form encoded bodies (G-074); unreadable bodies are ignored
+  // with a 200 so Acuity does not retry them forever.
+  const body = parseAcuityWebhookBody(rawBody);
+  if (!body) return new Response("OK", { status: 200 });
+
+  // The body carries only ids; the booker and the time come from the
+  // appointment, fetched with the coach's own token.
+  let appointment: AcuityAppointment | null = null;
+  if (acuityActionNeedsAppointment(body.action)) {
+    const result = await fetchAcuityAppointment(coachId, body.id);
+    if (!result.ok) {
+      // No token (not connected) or a bad id cannot be fixed by a retry; a
+      // failed fetch can, so ask Acuity to deliver again.
+      if (result.reason === "fetch_failed") {
+        return new Response("Appointment lookup failed", { status: 502 });
+      }
+      return new Response("OK", { status: 200 });
+    }
+    appointment = result.appointment;
+  }
+
+  const event = normalizeAcuityPayload(body, coachId, appointment);
   if (!event) return new Response("OK", { status: 200 });
 
   await processCalendarEvent(event);

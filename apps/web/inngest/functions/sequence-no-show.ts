@@ -8,7 +8,10 @@ import {
   DRAFT_SCHEDULED_SEND,
 } from "@client/shared/constants/events";
 import { runPreSendSafetyCheck } from "./sequence-step";
-import { generateTouchpointDraft } from "@/lib/sequences/generate-touchpoint";
+import {
+  generateTouchpointDraft,
+  type GenerateTouchpointResult,
+} from "@/lib/sequences/generate-touchpoint";
 
 // A touchpoint's draft is generated this far ahead of its fixed send time, giving
 // the coach a review window. The send still fires at the cadence time regardless
@@ -124,17 +127,25 @@ export const sequenceNoShow = inngest.createFunction(
         return { cancelled: true, reason: blocked };
       }
 
-      const generated = await step.run(`generate-touchpoint-${i}`, () =>
-        generateTouchpointDraft({
-          coachId,
-          leadId,
-          sequenceId,
-          touchpointIndex: i + 1,
-          totalTouchpoints,
-          track: "no_show",
-          scheduledSendAt,
-        })
-      );
+      // G-068: a temporary AI error is re-thrown inside the step so Inngest
+      // retries it; once the retries are used up, skip this touchpoint as
+      // before instead of failing the whole sequence.
+      let generated: GenerateTouchpointResult;
+      try {
+        generated = await step.run(`generate-touchpoint-${i}`, () =>
+          generateTouchpointDraft({
+            coachId,
+            leadId,
+            sequenceId,
+            touchpointIndex: i + 1,
+            totalTouchpoints,
+            track: "no_show",
+            scheduledSendAt,
+          })
+        );
+      } catch {
+        generated = { ok: false, reason: "ai_error_retries_exhausted" };
+      }
 
       if (generated.ok) {
         // Hand the draft to its own scheduled-send timer, which owns the actual
@@ -159,6 +170,18 @@ export const sequenceNoShow = inngest.createFunction(
               },
             },
           });
+
+          // G-013: in manual mode the draft also gets the 24 h reminder and the
+          // 48 h HOLD (draft-followup-cta). Mode B has its own timer instead.
+          if (generated.autonomousMode !== "mode_b") {
+            const createdAt = await step.run(`created-at-${i}`, () =>
+              new Date().toISOString(),
+            );
+            await step.sendEvent(`followup-ladder-${i}`, {
+              name: "draft/created_pending",
+              data: { draftId: generated.draftId, coachId, createdAt },
+            });
+          }
         }
       }
     }
@@ -176,9 +199,29 @@ export const sequenceNoShow = inngest.createFunction(
       );
     }
 
-    await step.run("auto-close-lead", async () => {
-      await adminClient.from("leads").update({ status: "lost" }).eq("id", leadId);
-      await adminClient.from("sequences").update({ status: "completed" }).eq("id", sequenceId);
+    // G-015: close only this sequence, and only while it is still active (a
+    // coach action, a booking or a newer sequence may have ended it), and mark
+    // the lead lost only while it is still in_sequence, so a converted lead
+    // keeps its status.
+    const closed = await step.run("auto-close-lead", async () => {
+      const { data: completedSeq } = await adminClient
+        .from("sequences")
+        .update({ status: "completed" })
+        .eq("id", sequenceId)
+        .eq("coach_id", coachId)
+        .eq("status", "active")
+        .select("id");
+      if (!completedSeq || completedSeq.length === 0) return false;
+
+      const { data: lostLead } = await adminClient
+        .from("leads")
+        .update({ status: "lost" })
+        .eq("id", leadId)
+        .eq("coach_id", coachId)
+        .eq("status", "in_sequence")
+        .select("id");
+      if (!lostLead || lostLead.length === 0) return false;
+
       await adminClient.from("lead_events").insert({
         lead_id: leadId,
         coach_id: coachId,
@@ -186,8 +229,9 @@ export const sequenceNoShow = inngest.createFunction(
         payload: { to: "lost", reason: "sequence_exhausted" },
         triggered_by: "system",
       });
+      return true;
     });
 
-    return { completed: true };
+    return { completed: true, leadClosed: closed };
   }
 );

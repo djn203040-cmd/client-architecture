@@ -20,21 +20,30 @@ export const gmailMonitor = inngest.createFunction(
       const meta = metadata as { last_history_id?: string } | null;
       if (!meta?.last_history_id) continue; // No baseline, skip until watch establishes one
 
-      // SEQ-004: processHistoryUpdate returns eventsToFire, fire via step.sendEvent(), never inngest.send()
-      const { eventsToFire } = await step.run(`poll-coach-${coach_id}`, async () => {
-        try {
-          return await processHistoryUpdate(coach_id, meta.last_history_id!);
-        } catch (e) {
-          if (isInvalidGrantError(e)) {
-            await handleInvalidGrant(coach_id);
-            return { eventsToFire: [] };
+      // G-063: a step that still fails after its retries throws here. Catch it
+      // per coach so one broken mailbox never stops the polls after it.
+      try {
+        // SEQ-004: processHistoryUpdate returns eventsToFire, fire via step.sendEvent(), never inngest.send()
+        const { eventsToFire } = await step.run(`poll-coach-${coach_id}`, async () => {
+          try {
+            return await processHistoryUpdate(coach_id, meta.last_history_id!);
+          } catch (e) {
+            if (isInvalidGrantError(e)) {
+              await handleInvalidGrant(coach_id);
+              return { eventsToFire: [] };
+            }
+            throw e;
           }
-          throw e;
-        }
-      });
+        });
 
-      if (eventsToFire.length > 0) {
-        await step.sendEvent(`send-events-${coach_id}`, eventsToFire);
+        if (eventsToFire.length > 0) {
+          await step.sendEvent(`send-events-${coach_id}`, eventsToFire);
+        }
+      } catch (e) {
+        console.error("[gmail-monitor] poll failed; continuing with the next coach", {
+          coachId: coach_id,
+          error: e instanceof Error ? e.message : String(e),
+        });
       }
     }
 

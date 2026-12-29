@@ -1,5 +1,5 @@
 import "server-only";
-import { adminClient } from "@/lib/supabase/admin";
+import { checkCalendarReceiver } from "@/lib/calendar/active-provider";
 import { verifyCalendlySignature, normalizeCalendlyPayload } from "@/lib/calendar";
 import { getStoredCalendarWebhookSecret } from "@/lib/calendar/webhook-secrets";
 import { processCalendarEvent } from "@/lib/calendar/process-event";
@@ -28,9 +28,12 @@ export async function POST(request: Request) {
   );
   if (!valid) return new Response("Unauthorized", { status: 401 });
 
-  // Verify coach exists (T-07-01)
-  const { data: coach } = await adminClient.from("coaches").select("id").eq("id", coachId).maybeSingle();
-  if (!coach) return new Response("Coach not found", { status: 400 });
+  // Verify coach exists (T-07-01) and that this is the coach's active
+  // calendar (G-077): a switched or disconnected calendar's events are
+  // acknowledged and dropped so the provider stops retrying.
+  const receiver = await checkCalendarReceiver(coachId, "calendly");
+  if (receiver === "no_coach") return new Response("Coach not found", { status: 400 });
+  if (receiver === "inactive") return new Response("OK", { status: 200 });
 
   const event = normalizeCalendlyPayload(JSON.parse(rawBody), coachId);
   if (!event) return new Response("OK", { status: 200 });

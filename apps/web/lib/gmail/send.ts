@@ -1,6 +1,6 @@
 import "server-only";
 import { adminClient } from "@/lib/supabase/admin";
-import { getGmailClientForCoach } from "./client";
+import { getGmailClientForCoach, isGmailConnected } from "./client";
 import { extractHeader } from "./thread";
 import { injectTrackingPixel } from "@/lib/email/template";
 
@@ -34,6 +34,21 @@ function encodeHeaderWord(value: string): string {
   return `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
 }
 
+/**
+ * Display name for an address header (G-021). Line breaks are flattened so a
+ * name can never start a new header. A non-ASCII name becomes an RFC 2047
+ * encoded word; an ASCII name with RFC 5322 specials (a comma above all, as in
+ * "Smith, John") becomes a quoted string, otherwise the header reads as two
+ * addresses.
+ */
+export function formatDisplayName(name: string): string {
+  const flat = name.replace(/[\r\n]+/g, " ").trim();
+  // eslint-disable-next-line no-control-regex -- reason: detecting non-ASCII for RFC2047 encoding
+  if (!/^[\x00-\x7F]*$/.test(flat)) return encodeHeaderWord(flat);
+  if (!/[()<>[\]:;@\\,."]/.test(flat)) return flat;
+  return `"${flat.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+}
+
 /** Base64-encode UTF-8 content, wrapped at 76 chars per RFC 2045. */
 function base64Part(content: string): string {
   return (
@@ -65,9 +80,8 @@ export function buildRawEmail(params: BuildRawEmailParams): string {
   const boundary =
     params.boundary ?? `=_caw_${Math.random().toString(36).slice(2)}`;
 
-  const toHeader = toName
-    ? `${encodeHeaderWord(toName)} <${toEmail}>`
-    : toEmail;
+  const displayName = toName ? formatDisplayName(toName) : "";
+  const toHeader = displayName ? `${displayName} <${toEmail}>` : toEmail;
 
   // No List-Unsubscribe header: these are 1:1 relationship emails sent as the
   // coach, not bulk mail. The header is a strong Gmail "bulk sender" signal that
@@ -75,7 +89,8 @@ export function buildRawEmail(params: BuildRawEmailParams): string {
   // premise. Opt-out is handled via reply / dashboard DNC instead. (#41 / §2.6)
   const headers = [
     `To: ${toHeader}`,
-    `Subject: ${encodeHeaderWord(subject)}`,
+    // Line breaks flattened so a subject can never start a new header (G-090).
+    `Subject: ${encodeHeaderWord(subject.replace(/[\r\n]+/g, " ").trim())}`,
   ];
   if (inReplyTo) {
     const ref = inReplyTo.startsWith("<") ? inReplyTo : `<${inReplyTo}>`;
@@ -116,7 +131,8 @@ export type SendSkip =
   | "already_sent"
   | "not_sendable"
   | "no_lead_email"
-  | "claimed_by_another_send";
+  | "claimed_by_another_send"
+  | "gmail_not_connected";
 
 export interface SendContext {
   draftId: string;
@@ -142,6 +158,41 @@ export interface LoadResult {
 }
 
 /**
+ * The RFC 822 Message-ID to put in In-Reply-To / References (G-018). A `sent`
+ * row stores the real Message-ID; a `received` row stores Gmail's internal id
+ * (the history id we fetch the message by), so for those we use the
+ * Message-ID header kept in raw_payload. Older inbound rows lack it, so we
+ * fall back to our last send in the same thread rather than a hex id the
+ * lead's mail client cannot thread on.
+ */
+async function resolveInReplyTo(
+  coachId: string,
+  prior: {
+    event_type: string;
+    gmail_message_id: string | null;
+    gmail_thread_id: string;
+    raw_payload: unknown;
+  },
+): Promise<string | null> {
+  if (prior.event_type !== "received") return prior.gmail_message_id ?? null;
+
+  const rfc = (prior.raw_payload as { rfc_message_id?: unknown } | null)?.rfc_message_id;
+  if (typeof rfc === "string" && rfc) return rfc;
+
+  const { data: lastSent } = await adminClient
+    .from("email_events")
+    .select("gmail_message_id")
+    .eq("coach_id", coachId)
+    .eq("gmail_thread_id", prior.gmail_thread_id)
+    .eq("event_type", "sent")
+    .not("gmail_message_id", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return lastSent?.gmail_message_id ?? null;
+}
+
+/**
  * Load + validate everything needed to send, resolving the subject and
  * threading target. Returns `{ skip }` when the draft is missing, already
  * sent, in a non-sendable state, or the lead has no email.
@@ -162,11 +213,16 @@ export async function loadSendContext(
   if (!(SENDABLE_STATUSES as readonly string[]).includes(draft.status)) {
     return { skip: "not_sendable" };
   }
+  // G-003: skip before the draft is claimed, so a disconnected coach's approved
+  // draft stays `approved` instead of being parked in `sending` by a send that
+  // the Gmail client then refuses.
+  if (!(await isGmailConnected(coachId))) return { skip: "gmail_not_connected" };
 
   const { data: lead } = await adminClient
     .from("leads")
     .select("id, name, email")
     .eq("id", draft.lead_id)
+    .eq("coach_id", coachId) // G-010: never email another coach's lead
     .maybeSingle();
 
   if (!lead?.email) return { skip: "no_lead_email" };
@@ -175,7 +231,7 @@ export async function loadSendContext(
   // lead (sequence touchpoints and post-reply follow-ups all belong in-thread).
   const { data: prior } = await adminClient
     .from("email_events")
-    .select("gmail_message_id, gmail_thread_id, raw_payload")
+    .select("event_type, gmail_message_id, gmail_thread_id, raw_payload")
     .eq("coach_id", coachId)
     .eq("lead_id", draft.lead_id)
     .not("gmail_thread_id", "is", null)
@@ -192,7 +248,7 @@ export async function loadSendContext(
 
   if (prior?.gmail_thread_id) {
     threadId = prior.gmail_thread_id;
-    inReplyTo = prior.gmail_message_id ?? null;
+    inReplyTo = await resolveInReplyTo(coachId, prior);
     // Keep the thread's subject line stable; only add Re: once.
     subject = ensureReSubject(priorSubject || draft.subject || "Following up");
   } else {

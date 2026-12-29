@@ -3,6 +3,8 @@ import { adminClient } from "@/lib/supabase/admin";
 import { getGmailClientForCoach } from "./client";
 import { extractHeader, extractBody } from "./thread";
 import { isBounceMessage } from "./bounce-detector";
+import { escapeLike, normalizeEmail } from "./address";
+import type { gmail_v1 } from "googleapis";
 import { LEAD_REPLIED, LEAD_BOUNCED } from "@client/shared/constants/events";
 // NO Inngest import, this module has no side effects beyond DB writes
 
@@ -19,6 +21,9 @@ function isHistoryNotFoundError(e: unknown): boolean {
   return err.code === 404 || err.code === "404" || err.status === "NOT_FOUND" || err.response?.status === 404;
 }
 
+/** Upper bound on history pages per run; a page holds up to 100 records. */
+const MAX_HISTORY_PAGES = 50;
+
 export interface InngestEvent {
   name: string;
   data: object;
@@ -27,6 +32,44 @@ export interface InngestEvent {
 /** Pull the bare email out of a "Name <email>" From header, lowercased. */
 function senderEmailOf(fromHeader: string): string {
   return (fromHeader.match(/<([^>]+)>/)?.[1] ?? fromHeader).trim().toLowerCase();
+}
+
+/**
+ * True for machine sent mail such as out of office replies (G-019): RFC 3834
+ * Auto-Submitted other than "no", X-Autoreply / X-Autorespond, or Precedence
+ * auto_reply / bulk / junk / list. Such mail must not pause a sequence or get
+ * an AI answer.
+ */
+function isAutoReplyMessage(headers: Array<{ name?: string | null; value?: string | null }>): boolean {
+  const autoSubmitted = extractHeader(headers, "auto-submitted").trim().toLowerCase();
+  if (autoSubmitted && autoSubmitted !== "no") return true;
+  if (extractHeader(headers, "x-autoreply") || extractHeader(headers, "x-autorespond")) return true;
+  const precedence = extractHeader(headers, "precedence").trim().toLowerCase();
+  return ["auto_reply", "bulk", "junk", "list"].includes(precedence);
+}
+
+/**
+ * The coach's lead for a sender address, case-insensitive (G-025). Lead emails
+ * are stored as typed ("Anna@X.dk") while the sender is lowercased. ILIKE with
+ * escaped wildcards is a case-insensitive equality; the exact compare in code
+ * is the final word. When case variants of one address exist as separate
+ * leads, the one in an active sequence wins.
+ */
+async function findLeadBySender(
+  coachId: string,
+  senderEmail: string,
+): Promise<{ id: string; status: string } | null> {
+  const { data } = await adminClient
+    .from("leads")
+    .select("id, status, email")
+    .eq("coach_id", coachId)
+    .ilike("email", escapeLike(senderEmail))
+    .limit(20);
+  const matches = (data ?? []).filter(
+    (l) => typeof l.email === "string" && normalizeEmail(l.email) === senderEmail,
+  );
+  const lead = matches.find((l) => l.status === "in_sequence") ?? matches[0];
+  return lead ? { id: lead.id, status: lead.status } : null;
 }
 
 /**
@@ -45,6 +88,8 @@ async function recordInbound(args: {
   coachId: string;
   leadId: string;
   messageId: string;
+  /** RFC 822 Message-ID header (no angle brackets); threading key for our reply (G-018). */
+  rfcMessageId: string;
   threadId: string;
   from: string;
   subject: string;
@@ -62,6 +107,7 @@ async function recordInbound(args: {
       subject: args.subject,
       snippet: args.snippet,
       body: args.body,
+      ...(args.rfcMessageId ? { rfc_message_id: args.rfcMessageId } : {}),
     },
   });
   if (error) {
@@ -77,9 +123,23 @@ async function recordInbound(args: {
 /**
  * Sets up Gmail Pub/Sub watch for a coach. Called at Gmail connection + renewed every 6 days.
  * GMAIL-004, HEALTH-005
+ *
+ * G-061: also records the connected account's own address (lowercased) in
+ * integrations.external_account_id, which is what Gmail pushes carry and how
+ * the push route finds the coach, and stores the watch's historyId as the
+ * history baseline when there is none yet or the coach connected a different
+ * account. A renewal on the same account keeps the existing baseline, so no
+ * history between runs is skipped. `connecting` marks a fresh OAuth connect:
+ * an older row without a recorded address is then treated as a new account.
  */
-export async function setupGmailWatch(coachId: string): Promise<void> {
+export async function setupGmailWatch(
+  coachId: string,
+  opts: { connecting?: boolean } = {},
+): Promise<void> {
   const gmail = await getGmailClientForCoach(coachId);
+  const profile = await gmail.users.getProfile({ userId: "me" });
+  const accountEmail = profile.data.emailAddress ? normalizeEmail(profile.data.emailAddress) : null;
+
   const response = await gmail.users.watch({
     userId: "me",
     requestBody: {
@@ -89,11 +149,32 @@ export async function setupGmailWatch(coachId: string): Promise<void> {
     },
   });
 
+  const { data: integration } = await adminClient
+    .from("integrations")
+    .select("metadata, external_account_id")
+    .eq("coach_id", coachId)
+    .eq("provider", "gmail")
+    .maybeSingle();
+
+  const meta = (integration?.metadata ?? null) as { last_history_id?: string } | null;
+  const previousAccount = integration?.external_account_id ?? null;
+  const accountChanged =
+    accountEmail !== null &&
+    previousAccount !== accountEmail &&
+    (previousAccount !== null || opts.connecting === true);
+  const watchHistoryId = response.data.historyId ?? null;
+  const newBaseline =
+    watchHistoryId && (!meta?.last_history_id || accountChanged) ? watchHistoryId : null;
+
   // expiration is milliseconds since epoch (string)
   const expiry = new Date(Number(response.data.expiration));
   await adminClient
     .from("integrations")
-    .update({ watch_expiry_at: expiry.toISOString() })
+    .update({
+      watch_expiry_at: expiry.toISOString(),
+      ...(accountEmail ? { external_account_id: accountEmail } : {}),
+      ...(newBaseline ? { metadata: { ...(meta ?? {}), last_history_id: newBaseline } } : {}),
+    })
     .eq("coach_id", coachId)
     .eq("provider", "gmail");
 }
@@ -123,51 +204,93 @@ export async function processHistoryUpdate(
   const meta = integration?.metadata as { last_history_id?: string } | null;
   const startHistoryId = meta?.last_history_id ?? historyId;
 
-  const historyResponse = await gmail.users.history
-    .list({
-      userId: "me",
-      startHistoryId,
-      historyTypes: ["messageAdded"],
-      labelId: "INBOX",
-    })
-    .catch((e: unknown) => {
-      // Stale baseline: Gmail purged history past startHistoryId (404 notFound).
-      // Re-throw anything else; null signals the caller to re-baseline below.
-      if (isHistoryNotFoundError(e)) return null;
-      throw e;
-    });
+  // G-062: read every page, and remember the mailbox's current historyId that
+  // Gmail returns, so the next run starts after what this run has seen (the
+  // daily poll passes the stored baseline itself as `historyId`).
+  const messages: gmail_v1.Schema$HistoryMessageAdded[] = [];
+  let latestHistoryId: string | null = null;
+  let pageToken: string | undefined;
+  let stale = false;
+  for (let page = 0; page < MAX_HISTORY_PAGES; page++) {
+    const historyResponse = await gmail.users.history
+      .list({
+        userId: "me",
+        startHistoryId,
+        historyTypes: ["messageAdded"],
+        labelId: "INBOX",
+        ...(pageToken ? { pageToken } : {}),
+      })
+      .catch((e: unknown) => {
+        // Stale baseline: Gmail purged history past startHistoryId (404 notFound).
+        // Re-throw anything else; null signals the re-baseline below.
+        if (isHistoryNotFoundError(e)) return null;
+        throw e;
+      });
+    if (historyResponse === null) {
+      stale = true;
+      break;
+    }
+    for (const h of historyResponse.data.history ?? []) {
+      messages.push(...(h.messagesAdded ?? []));
+    }
+    latestHistoryId = historyResponse.data.historyId ?? latestHistoryId;
+    pageToken = historyResponse.data.nextPageToken ?? undefined;
+    if (!pageToken) break;
+  }
 
-  if (historyResponse === null) {
-    // Re-baseline to this push's current historyId so future pushes query from a
-    // valid point, and skip this delta (it's unrecoverable, Gmail no longer has
-    // it). Without this the 404 strands the monitor: the baseline never advances,
-    // so every subsequent push replays the same doomed query.
+  if (pageToken && !stale) {
+    console.error("[monitor] history longer than the page cap; the rest is skipped", {
+      coachId,
+      pages: MAX_HISTORY_PAGES,
+    });
+  }
+
+  if (stale) {
+    // Re-baseline to the mailbox's current historyId so future runs query from
+    // a valid point, and skip this delta (Gmail no longer has it). The passed
+    // historyId is not enough: on the poll path it IS the stale baseline, so
+    // writing it back would leave the poll stuck on the same 404 for good.
+    let current = historyId;
+    try {
+      const profile = await gmail.users.getProfile({ userId: "me" });
+      current = profile.data.historyId ?? historyId;
+    } catch (e) {
+      console.error("[monitor] getProfile failed while re-baselining", {
+        coachId,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
     await adminClient
       .from("integrations")
-      .update({ metadata: { ...(meta ?? {}), last_history_id: historyId } })
+      .update({ metadata: { ...(meta ?? {}), last_history_id: current } })
       .eq("coach_id", coachId)
       .eq("provider", "gmail");
     return { eventsToFire: [] };
   }
-
-  const historyItems = historyResponse.data.history ?? [];
-  const messages = historyItems.flatMap((h) => h.messagesAdded ?? []);
 
   for (const { message } of messages) {
     if (!message?.id) continue;
 
     // format:full so we capture the inbound body + threadId once, here, the
     // reply generator reads it back from email_events instead of re-scraping.
-    const msg = await gmail.users.messages.get({
-      userId: "me",
-      id: message.id,
-      format: "full",
-    });
+    // G-062: a message deleted since the history entry 404s; skip only that one.
+    const msg = await gmail.users.messages
+      .get({
+        userId: "me",
+        id: message.id,
+        format: "full",
+      })
+      .catch((e: unknown) => {
+        if (isHistoryNotFoundError(e)) return null;
+        throw e;
+      });
+    if (msg === null) continue;
 
     const headers = msg.data.payload?.headers ?? [];
     const fromAddress = extractHeader(headers, "from");
     const inReplyTo = extractHeader(headers, "in-reply-to");
     const subject = extractHeader(headers, "subject");
+    const rfcMessageId = extractHeader(headers, "message-id").replace(/[<>]/g, "").trim();
     const threadId = msg.data.threadId ?? "";
     const snippet = msg.data.snippet ?? "";
     const body = msg.data.payload ? extractBody(msg.data.payload) : "";
@@ -185,6 +308,9 @@ export async function processHistoryUpdate(
       });
       continue;
     }
+
+    // G-019: an out of office or other automatic reply is not the lead answering.
+    if (isAutoReplyMessage(headers)) continue;
 
     const senderEmail = fromAddress ? senderEmailOf(fromAddress) : "";
 
@@ -217,6 +343,7 @@ export async function processHistoryUpdate(
           coachId,
           leadId: emailEvent.lead_id as string,
           messageId: message.id,
+          rfcMessageId,
           threadId,
           from: fromAddress,
           subject,
@@ -243,12 +370,7 @@ export async function processHistoryUpdate(
     // D-22: Inbound email from known lead NOT in active sequence → surface intake card
     if (fromAddress) {
       if (senderEmail) {
-        const { data: lead } = await adminClient
-          .from("leads")
-          .select("id, status")
-          .eq("coach_id", coachId)
-          .eq("email", senderEmail)
-          .maybeSingle();
+        const lead = await findLeadBySender(coachId, senderEmail);
 
         if (lead && lead.status === "in_sequence") {
           // D-18: Fresh email (no In-Reply-To) from in_sequence lead → treat as reply
@@ -256,6 +378,7 @@ export async function processHistoryUpdate(
             coachId,
             leadId: lead.id,
             messageId: message.id,
+            rfcMessageId,
             threadId,
             from: fromAddress,
             subject,
@@ -301,7 +424,7 @@ export async function processHistoryUpdate(
     .update({
       metadata: {
         ...(meta ?? {}),
-        last_history_id: historyId,
+        last_history_id: latestHistoryId ?? historyId,
       },
     })
     .eq("coach_id", coachId)

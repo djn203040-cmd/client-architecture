@@ -15,6 +15,7 @@ import { inngest } from "@/inngest/client";
 import { runPreSendSafetyCheck } from "@/inngest/functions/sequence-step";
 import { recordCallOutcomeAtomic } from "@/lib/call-outcomes/record-atomic";
 import { fireCallOutcomeDownstream } from "@/lib/call-outcomes/downstream";
+import { approveFailureText, outcomeToShow } from "@/lib/slack/interaction-replies";
 import type { TCallOutcomeValue, TLeadEventType } from "@client/shared";
 
 // call_outcome_<x> action_id -> the chosen outcome value (D-18). Stable contract
@@ -173,11 +174,28 @@ export async function POST(req: Request) {
 
       // Retire the prompt buttons on this very message (replace_original keeps the
       // 3s budget; the cross-surface sync helper covers dashboard/lead-profile
-      // resolves). Done on both ok and !ok so a stale prompt never lingers.
-      await respondViaResponseUrl(payload.response_url, {
-        replace_original: true,
-        blocks: buildCallOutcomeResolvedBlocks(outcome),
-      });
+      // resolves). On !ok show the outcome that is actually stored, never the
+      // clicked one (G-081); with nothing stored, say so and keep the buttons.
+      let shown = outcomeToShow(result.ok, outcome, null);
+      if (!shown) {
+        const { data: stored } = await adminClient
+          .from("call_outcomes")
+          .select("outcome")
+          .eq("id", callOutcomeId)
+          .maybeSingle();
+        shown = outcomeToShow(false, outcome, stored?.outcome);
+      }
+      if (shown) {
+        await respondViaResponseUrl(payload.response_url, {
+          replace_original: true,
+          blocks: buildCallOutcomeResolvedBlocks(shown),
+        });
+      } else {
+        await respondViaResponseUrl(payload.response_url, {
+          response_type: "ephemeral",
+          text: "This outcome could not be recorded yet. Try again from the dashboard.",
+        });
+      }
       return NextResponse.json({ ok: true });
     }
 
@@ -215,7 +233,7 @@ export async function POST(req: Request) {
       if (!result.ok) {
         await respondViaResponseUrl(payload.response_url, {
           response_type: "ephemeral",
-          text: "This draft was already approved from another channel.",
+          text: approveFailureText(result.reason ?? ""),
         });
         return NextResponse.json({ ok: true });
       }

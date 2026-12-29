@@ -30,6 +30,11 @@ function stripFileHeaders(text: string): string {
 const WHATSAPP_LINE =
   /^‎?(?:\[([^\]]+)\]|([0-9]{1,2}[./-][0-9]{1,2}[./-][0-9]{2,4},?\s+[0-9]{1,2}[:.][0-9]{2}(?:[:.][0-9]{2})?(?:\s*[AP]M)?)\s*-)\s+([^:]+?):\s?(.*)$/;
 
+// A line with the timestamp prefix but no "Name:" part is a system line
+// ("Søren tilføjede Bo", "Du ændrede gruppens beskrivelse"), G-057.
+const WHATSAPP_STAMP_ONLY =
+  /^‎?(?:\[[^\]]+\]|[0-9]{1,2}[./-][0-9]{1,2}[./-][0-9]{2,4},?\s+[0-9]{1,2}[:.][0-9]{2}(?:[:.][0-9]{2})?(?:\s*[AP]M)?\s*-)\s+\S/;
+
 function parseWhatsApp(text: string): ParsedMessage[] {
   const cleaned = stripFileHeaders(text);
   const lines = cleaned.split(/\r?\n/);
@@ -47,6 +52,10 @@ function parseWhatsApp(text: string): ParsedMessage[] {
       const speaker = (m[3] ?? "").trim();
       const dt = parseWhatsAppDate(m[1] ?? m[2] ?? "", order);
       messages.push({ speaker, lines: [m[4] ?? ""], timestamp: dt });
+    } else if (WHATSAPP_STAMP_ONLY.test(line)) {
+      // System line: start an empty entry so it is not glued onto the
+      // previous message; empty entries are dropped below.
+      messages.push({ speaker: "", lines: [] });
     } else if (messages.length > 0) {
       const last = messages[messages.length - 1];
       if (last) last.lines.push(line);
@@ -54,7 +63,7 @@ function parseWhatsApp(text: string): ParsedMessage[] {
   }
   return messages
     .map((m) => ({ speaker: m.speaker, content: m.lines.join("\n").trim(), timestamp: m.timestamp }))
-    .filter((m) => m.content.length > 0 && !isWhatsAppSystemMessage(m.content));
+    .filter((m) => m.speaker.length > 0 && m.content.length > 0 && !isWhatsAppSystemMessage(m.content));
 }
 
 type DateOrder = "dmy" | "mdy";
@@ -109,6 +118,22 @@ const WHATSAPP_SYSTEM = [
   "audio omitted",
   "sticker omitted",
   "GIF omitted",
+  "document omitted",
+  "This message was deleted",
+  "You deleted this message",
+  // Danish exports (G-057)
+  "<Medier udeladt>",
+  "Beskeder og opkald er end-to-end-krypterede",
+  "billede udeladt",
+  "video udeladt",
+  "lyd udeladt",
+  "klistermærke udeladt",
+  "GIF udeladt",
+  "dokument udeladt",
+  "Denne besked blev slettet",
+  "Du slettede denne besked",
+  "Mistet taleopkald",
+  "Mistet videoopkald",
 ];
 function isWhatsAppSystemMessage(content: string): boolean {
   const lower = content.toLowerCase();
@@ -130,8 +155,8 @@ function parseInstagram(text: string): ParsedMessage[] {
         if (typeof m.sender_name === "string" && typeof m.content === "string" && m.content.trim()) {
           const ts = typeof m.timestamp_ms === "number" ? new Date(m.timestamp_ms) : undefined;
           out.push({
-            speaker: m.sender_name.trim(),
-            content: m.content.trim(),
+            speaker: fixMetaEncoding(m.sender_name).trim(),
+            content: fixMetaEncoding(m.content).trim(),
             timestamp: ts && !isNaN(ts.getTime()) ? ts : undefined,
           });
         }
@@ -141,6 +166,26 @@ function parseInstagram(text: string): ParsedMessage[] {
     }
   }
   return out;
+}
+
+// Meta's JSON exports write every UTF-8 byte as its own \u00XX escape, so
+// "Søren" arrives as "SÃ¸ren" (G-054). When a string holds only code points
+// up to 0xFF and some are above 0x7F, read those as bytes and decode them as
+// UTF-8; keep the original if that is not valid UTF-8.
+function fixMetaEncoding(value: string): string {
+  let hasHigh = false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code > 0xff) return value;
+    if (code > 0x7f) hasHigh = true;
+  }
+  if (!hasHigh) return value;
+  try {
+    const bytes = Uint8Array.from(value, (ch) => ch.charCodeAt(0));
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return value;
+  }
 }
 
 function splitJsonSegments(text: string): string[] {

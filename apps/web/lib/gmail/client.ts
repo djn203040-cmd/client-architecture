@@ -68,7 +68,31 @@ function wrapWithInvalidGrantSelfHeal<T extends object>(
   return proxy;
 }
 
+/** Thrown when a Gmail client is asked for while the integration is not `connected`. */
+export class GmailNotConnectedError extends Error {
+  constructor(public readonly coachId: string) {
+    super(`Gmail is not connected for coach ${coachId}`);
+    this.name = "GmailNotConnectedError";
+  }
+}
+
+/** True when the coach's Gmail integration row says `connected`. */
+export async function isGmailConnected(coachId: string): Promise<boolean> {
+  const { data } = await adminClient
+    .from("integrations")
+    .select("status")
+    .eq("coach_id", coachId)
+    .eq("provider", "gmail")
+    .maybeSingle();
+  return data?.status === "connected";
+}
+
 export async function getGmailClientForCoach(coachId: string) {
+  // G-003: after Disconnect Gmail (or an invalid_grant self-heal) the tokens
+  // can still sit in Vault. The integration status is the switch: nothing is
+  // read from or sent through the coach's Gmail unless it says `connected`.
+  if (!(await isGmailConnected(coachId))) throw new GmailNotConnectedError(coachId);
+
   const { data: tokens, error } = await adminClient.schema("private").rpc("get_gmail_tokens", { p_coach_id: coachId });
   if (error || !tokens) throw new Error(`No Gmail tokens for coach ${coachId}`);
 

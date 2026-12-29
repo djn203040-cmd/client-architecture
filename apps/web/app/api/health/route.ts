@@ -7,9 +7,12 @@ import {
   rateLimitingConfigured,
   pingRateLimitStore,
 } from "@/lib/security/ratelimit";
+import { assertCronAuth } from "@/lib/security/cron-auth";
 
 // 06-PLAN.md §1.10, Health check with per-dependency status.
 // Public endpoint; rate-limited at the edge (Upstash). No PII leaked.
+// The public gets `ok` plus one status per dependency; error text and
+// latency only with `Authorization: Bearer <CRON_SECRET>` (G-072).
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -88,12 +91,16 @@ export async function GET(req: Request) {
   };
 
   const ok = Object.values(deps).every((d) => d.status === "ok" || d.status === "unknown");
+  const detailed = req.headers.has("authorization") && assertCronAuth(req) === null;
+  const shown = detailed
+    ? deps
+    : Object.fromEntries(Object.entries(deps).map(([k, d]) => [k, { status: d.status }]));
 
   return NextResponse.json(
     {
       ok,
       timestamp: new Date().toISOString(),
-      deps,
+      deps: shown,
     },
     {
       status: ok ? 200 : 503,

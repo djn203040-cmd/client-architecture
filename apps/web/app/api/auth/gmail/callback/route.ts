@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { adminClient } from "@/lib/supabase/admin";
 import { createOAuth2Client, verifyGmailOAuthState } from "@/lib/gmail/auth";
 import { validateGmailScopes, parseScopeString } from "@/lib/gmail/scope-validation";
+import { setupGmailWatch } from "@/lib/gmail/monitor";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL!;
 
@@ -109,7 +110,21 @@ export async function GET(request: Request) {
     last_checked_at: new Date().toISOString(),
   }).eq("coach_id", coachId).eq("provider", "gmail");
 
-  // 5. Return the coach to where they came from. A coach still in onboarding
+  // 5. G-063: start the Pub/Sub watch now, so replies are seen from the first
+  // minute instead of after the next daily renewal run. It also records the
+  // connected Gmail address pushes are routed by and the history baseline
+  // (G-061). A failure here must not undo the connection; the daily
+  // gmail-watch run retries it.
+  try {
+    await setupGmailWatch(coachId, { connecting: true });
+  } catch (err) {
+    console.error("[gmail-callback] starting the Gmail watch failed", {
+      coachId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  // 6. Return the coach to where they came from. A coach still in onboarding
   // goes back to the wizard's Gmail step (which polls for the connected status
   // and unlocks Continue); a fully-onboarded coach goes to settings.
   const { data: coach } = await adminClient

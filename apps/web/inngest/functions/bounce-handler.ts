@@ -4,6 +4,7 @@ import { LEAD_BOUNCED } from "@client/shared/constants/events";
 import { getGmailClientForCoach } from "@/lib/gmail/client";
 import { extractBouncedEmail } from "@/lib/gmail/bounce-detector";
 import { extractHeader } from "@/lib/gmail/thread";
+import { escapeLike, normalizeEmail } from "@/lib/gmail/address";
 
 export const bounceHandler = inngest.createFunction(
   { id: "bounce-handler", triggers: [{ event: LEAD_BOUNCED }] },
@@ -14,6 +15,24 @@ export const bounceHandler = inngest.createFunction(
       subject?: string;
       fromAddress?: string;
     };
+
+    // G-089: the daily poll can replay a history window and re-emit the same
+    // bounce. Handle each bounce message once (keyed on the Gmail message id
+    // recorded in the email_bounced lead event), so the coach is not alerted
+    // again every day.
+    const alreadyHandled = await step.run("check-duplicate-bounce", async () => {
+      const { data } = await adminClient
+        .from("lead_events")
+        .select("id")
+        .eq("coach_id", coachId)
+        .eq("event_type", "email_bounced")
+        .eq("payload->>messageId", messageId)
+        .limit(1);
+      return (data?.length ?? 0) > 0;
+    });
+    if (alreadyHandled) {
+      return { ok: true, reason: "duplicate_bounce" };
+    }
 
     const bouncedEmail = await step.run("extract-bounced-email", async () => {
       try {
@@ -40,13 +59,17 @@ export const bounceHandler = inngest.createFunction(
     }
 
     const lead = await step.run("find-lead", async () => {
+      // Case-insensitive: lead emails are stored as typed (G-091, like G-025).
+      const wanted = normalizeEmail(bouncedEmail);
       const { data } = await adminClient
         .from("leads")
         .select("id, status, email, name")
         .eq("coach_id", coachId)
-        .eq("email", bouncedEmail)
-        .maybeSingle();
-      return data;
+        .ilike("email", escapeLike(wanted))
+        .order("created_at", { ascending: true })
+        .limit(5);
+      const rows = (data ?? []) as { id: string; status: string; email: string; name: string }[];
+      return rows.find((r) => normalizeEmail(r.email) === wanted) ?? null;
     });
 
     if (!lead) {

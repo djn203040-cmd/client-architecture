@@ -1,13 +1,17 @@
 import { inngest } from "@/inngest/client";
 import { adminClient } from "@/lib/supabase/admin";
 import {
+  LEAD_CALL_BOOKED,
   LEAD_CALL_COMPLETED,
   LEAD_REPLIED,
   LEAD_UNSUBSCRIBED,
   DRAFT_SCHEDULED_SEND,
 } from "@client/shared/constants/events";
 import { runPreSendSafetyCheck } from "./sequence-step";
-import { generateTouchpointDraft } from "@/lib/sequences/generate-touchpoint";
+import {
+  generateTouchpointDraft,
+  type GenerateTouchpointResult,
+} from "@/lib/sequences/generate-touchpoint";
 
 // Generate each touchpoint's draft this far ahead of its fixed send time.
 const GENERATE_LEAD_MS = 24 * 60 * 60 * 1000;
@@ -26,6 +30,11 @@ export const sequenceCallCompleted = inngest.createFunction(
     cancelOn: [
       {
         event: LEAD_REPLIED,
+        if: "async.data.leadId == event.data.leadId && async.data.coachId == event.data.coachId",
+      },
+      {
+        // G-014: a new booking stops the follow ups (same as the no-show track).
+        event: LEAD_CALL_BOOKED,
         if: "async.data.leadId == event.data.leadId && async.data.coachId == event.data.coachId",
       },
       {
@@ -123,17 +132,25 @@ export const sequenceCallCompleted = inngest.createFunction(
         return { cancelled: true, reason: blocked };
       }
 
-      const generated = await step.run(`generate-touchpoint-${i}`, () =>
-        generateTouchpointDraft({
-          coachId,
-          leadId,
-          sequenceId,
-          touchpointIndex: i + 1,
-          totalTouchpoints,
-          track: "call_completed",
-          scheduledSendAt,
-        })
-      );
+      // G-068: a temporary AI error is re-thrown inside the step so Inngest
+      // retries it; once the retries are used up, skip this touchpoint as
+      // before instead of failing the whole sequence.
+      let generated: GenerateTouchpointResult;
+      try {
+        generated = await step.run(`generate-touchpoint-${i}`, () =>
+          generateTouchpointDraft({
+            coachId,
+            leadId,
+            sequenceId,
+            touchpointIndex: i + 1,
+            totalTouchpoints,
+            track: "call_completed",
+            scheduledSendAt,
+          })
+        );
+      } catch {
+        generated = { ok: false, reason: "ai_error_retries_exhausted" };
+      }
 
       if (generated.ok) {
         await step.sendEvent(`schedule-send-${i}`, {
@@ -154,6 +171,18 @@ export const sequenceCallCompleted = inngest.createFunction(
               },
             },
           });
+
+          // G-013: in manual mode the draft also gets the 24 h reminder and the
+          // 48 h HOLD (draft-followup-cta). Mode B has its own timer instead.
+          if (generated.autonomousMode !== "mode_b") {
+            const createdAt = await step.run(`created-at-${i}`, () =>
+              new Date().toISOString(),
+            );
+            await step.sendEvent(`followup-ladder-${i}`, {
+              name: "draft/created_pending",
+              data: { draftId: generated.draftId, coachId, createdAt },
+            });
+          }
         }
       }
     }
@@ -169,9 +198,29 @@ export const sequenceCallCompleted = inngest.createFunction(
       );
     }
 
-    await step.run("auto-close-lead", async () => {
-      await adminClient.from("leads").update({ status: "lost" }).eq("id", leadId);
-      await adminClient.from("sequences").update({ status: "completed" }).eq("id", sequenceId);
+    // G-015: close only this sequence, and only while it is still active (a
+    // coach action, a booking or a newer sequence may have ended it), and mark
+    // the lead lost only while it is still in_sequence, so a converted lead
+    // keeps its status.
+    const closed = await step.run("auto-close-lead", async () => {
+      const { data: completedSeq } = await adminClient
+        .from("sequences")
+        .update({ status: "completed" })
+        .eq("id", sequenceId)
+        .eq("coach_id", coachId)
+        .eq("status", "active")
+        .select("id");
+      if (!completedSeq || completedSeq.length === 0) return false;
+
+      const { data: lostLead } = await adminClient
+        .from("leads")
+        .update({ status: "lost" })
+        .eq("id", leadId)
+        .eq("coach_id", coachId)
+        .eq("status", "in_sequence")
+        .select("id");
+      if (!lostLead || lostLead.length === 0) return false;
+
       await adminClient.from("lead_events").insert({
         lead_id: leadId,
         coach_id: coachId,
@@ -179,8 +228,9 @@ export const sequenceCallCompleted = inngest.createFunction(
         payload: { to: "lost", reason: "sequence_exhausted" },
         triggered_by: "system",
       });
+      return true;
     });
 
-    return { completed: true };
+    return { completed: true, leadClosed: closed };
   }
 );
