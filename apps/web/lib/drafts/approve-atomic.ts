@@ -24,10 +24,28 @@ function rowToResult(row: unknown): TApproveAtomicResult {
   };
 }
 
+/** True for the onboarding tour's demo draft (marked in generation_context). */
+export async function isDemoDraft(draftId: string): Promise<boolean> {
+  const { data } = await adminClient
+    .from("drafts")
+    .select("generation_context")
+    .eq("id", draftId)
+    .maybeSingle();
+  const ctx = data?.generation_context as Record<string, unknown> | null | undefined;
+  return ctx?.["demo"] === true;
+}
+
 export async function approveDraftAtomic(
   draftId: string,
   actor: ApproveActor,
 ): Promise<TApproveAtomicResult> {
+  // G-050: the tour's demo draft goes to a fake address and must never reach
+  // the send path, whichever surface approves it. The tour completes it
+  // through markDemoDraftSent instead (no email).
+  if (await isDemoDraft(draftId)) {
+    return { ok: false, reason: "demo_draft", new_status: null };
+  }
+
   const { data, error } = await adminClient
     .rpc("approve_draft_atomic", { p_draft_id: draftId, p_actor: actor });
 

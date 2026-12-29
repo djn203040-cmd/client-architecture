@@ -10,6 +10,9 @@ export interface TCalendarEvent {
   leadName?: string;
   leadPhone?: string;
   eventType: "booking_created" | "no_show" | "rescheduled" | "cancelled";
+  // Reschedules only: the provider id the booking had before the move, for
+  // providers that give the moved booking a new id (Calendly, Cal.com).
+  previousExternalEventId?: string;
   eventStartAt: string;
   eventEndAt: string;
   rawPayload: unknown;

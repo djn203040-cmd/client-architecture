@@ -45,7 +45,13 @@ Common patterns:
 ## Step 4 — Remediate
 
 - Force password reset via Supabase Auth admin.
-- Force re-auth on every device (`supabase.auth.admin.signOut(userId, 'global')`).
+- Force re-auth on every device. `auth.admin.signOut` takes an access token,
+  not a user id, so it cannot do this. Instead, in the Supabase SQL editor run
+  `delete from auth.sessions where user_id = '<coach user id>';` (their refresh
+  tokens go with the sessions; access tokens die within their 1 hour life), and
+  ban the user until the password is reset with
+  `auth.admin.updateUserById(userId, { ban_duration: '24h' })`, then lift the
+  ban with `ban_duration: 'none'`.
 - Rotate any provider OAuth tokens for that coach (Gmail, Slack, calendar
   providers).
 - Restore Vault tokens via `private.store_gmail_tokens` once the coach

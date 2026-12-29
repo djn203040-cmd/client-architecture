@@ -24,13 +24,13 @@ Software-delivered service for coaching businesses. **Daniel operates the system
 | Email sending | Gmail API, sends AS coach | Deliverability + trust |
 | Email open tracking | Tracking pixel, our server logs | Industry standard |
 | Workflow engine | **Inngest** (not n8n) | TypeScript-native, no execution limits, scales per-coach |
-| Cron triggers | Vercel Cron Jobs → Inngest events | Zero extra services |
+| Cron triggers | Worker cron triggers (Cloudflare) → Inngest events | Zero extra services (Vercel Cron until 2026-12-15) |
 | Notifications to coach | Twilio (WhatsApp + SMS) + Slack webhooks + Resend | Multi-channel |
 | Calendar integrations | Calendly, Cal.com, Acuity, Setmore, Square, MS Bookings, TidyCal | All 7, unified abstraction |
 | AI drafts | Anthropic claude-sonnet-4-6, server-side only | Never in client code |
 | Database | Supabase (Postgres + Auth + RLS + Vault) | coach_id-scoped everywhere |
 | Frontend | Next.js 15 App Router, TypeScript strict, Tailwind v4, shadcn/ui, Framer Motion | |
-| Hosting | Vercel | |
+| Hosting | Cloudflare Workers via OpenNext (since 2026-12-15, Vercel paused the Hobby team) | See docs/CLOUDFLARE.md |
 | Rate limiting | Upstash Redis | |
 | Instagram | Phase 2+ (scaffold early for Meta review) | Not blocking Phase 1 |
 | Browser extension | Future scope | Not blocking any phase |

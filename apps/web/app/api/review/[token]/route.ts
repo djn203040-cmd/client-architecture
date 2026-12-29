@@ -15,7 +15,7 @@ import { syncSlackDraftMessage } from "@/lib/slack/sync-draft-message";
 
 const BodySchema = z.object({
   status: z.enum(["approved", "held"]),
-  body: z.string().optional(),
+  body: z.string().max(50_000).optional(),
 });
 
 export const dynamic = "force-dynamic";
@@ -26,11 +26,14 @@ export async function PATCH(
 ) {
   const { token } = await params;
 
-  // Brute-force guard (5 attempts / 5 min / token-prefix + IP).
-  const tokenPrefix = token.slice(0, 16);
+  // Brute-force guard (5 attempts / 5 min / link + IP).
+  // G-006: key on the HMAC part of the token, which is unique per link. The
+  // first 16 characters are the same for every link (base64 of '{"draftId":"'),
+  // which made this a per IP limit shared by all of a coach's links.
+  const tokenKey = token.slice(token.lastIndexOf(".") + 1).slice(0, 64);
   const rl = await enforce(
     reviewTokenLimiter,
-    `${tokenPrefix}:${ipFromRequest(req)}`,
+    `${tokenKey}:${ipFromRequest(req)}`,
   );
   if (!rl.success) {
     return NextResponse.json(
@@ -50,24 +53,28 @@ export async function PATCH(
   }
   const { status, body } = parsed.data;
 
-  // Apply body edit BEFORE consuming nonce, edits are coach-trusted
-  if (body !== undefined) {
+  // G-049: run the pre-send safety check before the nonce is consumed, so a
+  // blocked approve (409) leaves the link usable once the block clears.
+  if (status === "approved") {
     const { data: draft } = await adminClient
       .from("drafts")
-      .select("body")
+      .select("lead_id, sequence_id")
       .eq("id", payload.draftId)
+      .eq("coach_id", payload.coachId)
       .single();
-    if (draft) {
-      await adminClient.from("draft_edits").insert({
-        coach_id: payload.coachId,
-        draft_id: payload.draftId,
-        original_body: draft.body as string,
-        edited_body: body,
-      });
-      await adminClient
-        .from("drafts")
-        .update({ body })
-        .eq("id", payload.draftId);
+
+    const blocked = draft
+      ? await runPreSendSafetyCheck(
+          draft.lead_id,
+          draft.sequence_id ?? undefined,
+        )
+      : "draft_missing";
+
+    if (blocked) {
+      return NextResponse.json(
+        { ok: false, reason: blocked },
+        { status: 409 },
+      );
     }
   }
 
@@ -91,28 +98,37 @@ export async function PATCH(
     );
   }
 
-  // Run the status transition
-  if (status === "approved") {
+  // G-005: apply the body edit only after the nonce is consumed, so a used
+  // link cannot rewrite anything, and only while the draft is still pending:
+  // an approved draft waiting for its send time or a sent draft keeps its text.
+  if (body !== undefined) {
     const { data: draft } = await adminClient
       .from("drafts")
-      .select("lead_id, sequence_id")
+      .select("body")
       .eq("id", payload.draftId)
+      .eq("coach_id", payload.coachId)
       .single();
-
-    const blocked = draft
-      ? await runPreSendSafetyCheck(
-          draft.lead_id,
-          draft.sequence_id ?? undefined,
-        )
-      : "draft_missing";
-
-    if (blocked) {
-      return NextResponse.json(
-        { ok: false, reason: blocked },
-        { status: 409 },
-      );
+    if (draft) {
+      const { data: updated } = await adminClient
+        .from("drafts")
+        .update({ body })
+        .eq("id", payload.draftId)
+        .eq("coach_id", payload.coachId)
+        .eq("status", "pending")
+        .select("id");
+      if (updated && updated.length > 0) {
+        await adminClient.from("draft_edits").insert({
+          coach_id: payload.coachId,
+          draft_id: payload.draftId,
+          original_body: draft.body as string,
+          edited_body: body,
+        });
+      }
     }
+  }
 
+  // Run the status transition
+  if (status === "approved") {
     const result = await approveDraftAtomic(payload.draftId, "review_link");
     if (!result.ok) {
       return NextResponse.json(

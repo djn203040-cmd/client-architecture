@@ -54,7 +54,7 @@ events:
 - Departure of a person with operator access
 - Annually, regardless of incident
 
-Order: rotate at provider → update Vercel env var → redeploy → confirm
+Order: rotate at provider → update the Worker secret (`bash scripts/cf-secrets.sh --only NAME`, see docs/CLOUDFLARE.md) → redeploy → confirm
 healthcheck → revoke the old key at provider.
 
 | Provider | Rotation steps |
@@ -72,7 +72,11 @@ healthcheck → revoke the old key at provider.
 | **Calendar provider secrets** (Calendly, Cal.com, Acuity, Square, MS Bookings, TidyCal, Setmore) | Per-coach. Re-issue via Settings → Integrations → "Reconnect"; new secret lands in Vault |
 | **Fireflies API key** | fireflies.ai → Settings → Integrations → API keys → revoke + create |
 | **Zoom webhook secret** | marketplace.zoom.us → app → Webhook → "Regenerate" → update `ZOOM_WEBHOOK_SECRET_TOKEN` |
-| **JWT review/unsubscribe secrets** | Generate new 32-byte random hex with `openssl rand -hex 32` → update `JWT_REVIEW_SECRET` / `UNSUBSCRIBE_TOKEN_SECRET`. Existing tokens are invalidated — surface UI guidance for affected coaches |
+| **JWT review/unsubscribe secrets** | Generate new 32-byte random hex with `openssl rand -hex 32` → update `JWT_REVIEW_SECRET` / `UNSUBSCRIBE_SECRET`. Existing tokens are invalidated — surface UI guidance for affected coaches |
+| **CRON_SECRET** | `openssl rand -hex 32` → update `CRON_SECRET` on the host. Every cron route rejects requests until the scheduler sends the new value, so update both at the same time |
+| **OAuth state secrets** | `openssl rand -hex 32` each → update `GMAIL_OAUTH_STATE_SECRET`, `SLACK_OAUTH_STATE_SECRET`, `CALENDAR_OAUTH_STATE_SECRET`. Only connect flows started in the last 10 minutes fail; coaches retry. Never leave one unset: they fall back to `JWT_REVIEW_SECRET` |
+| **RESEND_WEBHOOK_SECRET** | resend.com → Webhooks → the endpoint → rotate the signing secret → update `RESEND_WEBHOOK_SECRET` |
+| **TRANSCRIPT_ENCRYPTION_KEY** | Do NOT just replace it: every stored transcript is encrypted with it (`enc:v1:`) and becomes unreadable. Rotation needs a new version tag in `lib/crypto/transcript-cipher.ts` and a re-encrypt pass over existing rows first |
 
 ## License policy
 
@@ -90,7 +94,7 @@ Anything else triggers a manual review before merging the dependency.
 
 Daniel operates from the EU. Until the dashboard ships marketing or analytics
 cookies that aren't strictly necessary, no consent banner is required. We use
-only session cookies (HttpOnly, Secure, SameSite=Lax). Re-evaluate if we add
+only the Supabase session cookies (Secure, SameSite=Lax; not HttpOnly, because the Supabase browser client reads them). Re-evaluate if we add
 Google Analytics, Meta Pixel, or any non-essential tracker.
 
 ## OAuth app review status

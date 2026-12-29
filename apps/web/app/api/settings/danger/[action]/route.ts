@@ -6,6 +6,7 @@ import { adminClient } from "@/lib/supabase/admin";
 import { writeAuditLog } from "@/lib/audit/log";
 import { getResendClient } from "@/lib/resend/client";
 import { purgeCoachVaultSecrets } from "@/lib/account/purge";
+import { createOAuth2Client } from "@/lib/gmail/auth";
 import { DANGER_PHRASES, matchesConfirmPhrase } from "@/lib/i18n/confirm-phrases";
 import type { TAuditAction } from "@client/shared/validators";
 
@@ -41,6 +42,32 @@ const ACTION_MAP: Record<string, ActionConfig> = {
     matches: (input, email) => input === email,
   },
 };
+
+/**
+ * Revoke the coach's Google OAuth grant (G-003). Revoking the refresh token
+ * revokes the whole grant, so the tokens still in Vault become useless even
+ * though the Vault secret itself is not deleted here. Never throws.
+ */
+async function revokeGmailGrant(coachId: string): Promise<void> {
+  try {
+    const { data: tokens, error } = await adminClient
+      .schema("private")
+      .rpc("get_gmail_tokens", { p_coach_id: coachId });
+    if (error || !tokens) return;
+    const { refresh_token, access_token } = tokens as {
+      refresh_token?: string | null;
+      access_token?: string | null;
+    };
+    const token = refresh_token ?? access_token;
+    if (!token) return;
+    await createOAuth2Client().revokeToken(token);
+  } catch (e) {
+    console.error("[danger] revoking the Gmail grant failed", {
+      coachId,
+      error: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
 
 export async function POST(
   req: NextRequest,
@@ -97,6 +124,19 @@ export async function POST(
       .update({ status: "disconnected", vault_secret_id: null })
       .eq("coach_id", user.id)
       .eq("provider", "gmail");
+
+    // G-003: stop sending. The status flip above already makes the Gmail
+    // client refuse; pausing the active sequences keeps new touchpoints from
+    // being drafted for a mailbox we can no longer send from.
+    await adminClient
+      .from("sequences")
+      .update({ status: "paused" })
+      .eq("coach_id", user.id)
+      .eq("status", "active");
+
+    // G-003: revoke the grant at Google, as the privacy policy promises.
+    // Best-effort: a failure must not block the disconnect.
+    await revokeGmailGrant(user.id);
   } else if (action === "disconnect-slack") {
     await adminClient
       .from("integrations")

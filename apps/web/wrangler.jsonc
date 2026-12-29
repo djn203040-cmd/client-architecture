@@ -1,0 +1,40 @@
+{
+  // The Client Architecture on Cloudflare Workers (moved from Vercel 2026-12-15).
+  // Build and deploy from apps/web: pnpm cf:deploy (OpenNext build, then wrangler deploy).
+  // Secrets: never in this file (the repo is public). Set them with
+  // `bash scripts/cf-secrets.sh` from the repo root (see docs/CLOUDFLARE.md).
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "client-architecture",
+  // Daniel's own Cloudflare account (the login also sees a client's account).
+  "account_id": "fb89abfe0533dbbf103feb726ad68f3b",
+  "main": "worker.ts",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  // Custom domains go here once theclientarchitecture.com and .dk are zones on
+  // this account (docs/CLOUDFLARE.md, "Domain move"). Until then: workers.dev.
+  // "routes": [
+  //   { "pattern": "theclientarchitecture.com", "custom_domain": true },
+  //   { "pattern": "www.theclientarchitecture.com", "custom_domain": true },
+  //   { "pattern": "theclientarchitecture.dk", "custom_domain": true },
+  //   { "pattern": "www.theclientarchitecture.dk", "custom_domain": true }
+  // ],
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  // Inngest steps wait on Gmail, Claude and calendar APIs; waiting costs no CPU,
+  // but the voice model and draft builds can parse a lot of text.
+  "limits": { "cpu_ms": 120000 },
+  // UTC, same times as the old vercel.json. worker.ts maps each cron to its route.
+  // The other jobs (call outcome poll, due sends, calendar health, DNC purge)
+  // are Inngest crons and run from Inngest Cloud through /api/inngest.
+  "triggers": {
+    "crons": ["0 6 * * *", "0 7 * * *"]
+  },
+  // Public values only. NEXT_PUBLIC_* are also inlined at build time from
+  // apps/web/.env.production.local (gitignored).
+  "vars": {
+    "NEXT_PUBLIC_APP_URL": "https://theclientarchitecture.com",
+    "NEXT_PUBLIC_SUPABASE_URL": "https://ktxgtpvilrydmedvzgft.supabase.co"
+  },
+  "observability": { "enabled": true, "head_sampling_rate": 1 }
+}

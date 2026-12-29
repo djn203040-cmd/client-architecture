@@ -12,11 +12,15 @@ export function scanNeverSayList(draftText: string, neverSayList: string[]): str
 }
 
 // Hard guarantee no em-dash ("—") or en-dash ("–") reaches a coach, even if
-// the model ignores the system-prompt rule. Dashes used as punctuation become
-// a comma. Ordinary hyphens ("-", U+002D) in compound words are untouched.
+// the model ignores the system-prompt rule. Number ranges ("10–11") become a
+// hyphen range and a dash bullet at line start becomes "- " (G-069); any
+// other dash is punctuation and becomes a comma. Ordinary hyphens ("-",
+// U+002D) in compound words are untouched.
 export function stripDashes(draftText: string): string {
   return draftText
-    .replace(/\s*[—–]\s*/g, ', ')
+    .replace(/(\d)[ \t]*[—–][ \t]*(?=\d)/g, '$1-')
+    .replace(/^([ \t]*)[—–][ \t]*/gm, '$1- ')
+    .replace(/[ \t]*[—–][ \t]*/g, ', ')
     .replace(/\s+,/g, ',')
     .replace(/,\s*,/g, ',');
 }

@@ -35,18 +35,30 @@ export async function POST(request: Request) {
 
   if (!lead) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
 
-  if (track === "call_completed" && calendarEventId) {
-    // Resume the waiting call-completed sequence by sending the decision event
+  if (track === "call_completed") {
+    // G-084: start the call completed sequence by sending the event its
+    // function triggers on. lead/manually_enrolled is still sent so a running
+    // re-engagement for this lead is cancelled (its cancelOn listens to it).
     await inngest.send({
       id: `call-followup-${leadId}-${Date.now()}`,
       name: LEAD_CALL_COMPLETED,
-      data: { coachId, leadId, action: "start_follow_up", calendarEventId, triggeredBy: "manual" },
+      data: {
+        coachId,
+        leadId,
+        action: "start_follow_up",
+        ...(calendarEventId ? { calendarEventId } : {}),
+        triggeredBy: "manual",
+      },
     });
-  } else {
-    const eventName = track === "no_show" ? LEAD_NO_SHOW : LEAD_MANUALLY_ENROLLED;
     await inngest.send({
       id: `manual-${leadId}-${Date.now()}`,
-      name: eventName,
+      name: LEAD_MANUALLY_ENROLLED,
+      data: { coachId, leadId, track, triggeredBy: "manual" },
+    });
+  } else {
+    await inngest.send({
+      id: `manual-${leadId}-${Date.now()}`,
+      name: LEAD_NO_SHOW,
       data: { coachId, leadId, track, triggeredBy: "manual" },
     });
   }

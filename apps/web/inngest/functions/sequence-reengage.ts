@@ -37,7 +37,7 @@ export async function checkReengageEligible(
 ): Promise<ReengageEligibility> {
   const { data: lead } = await adminClient
     .from("leads")
-    .select("status")
+    .select("status, bounced, do_not_contact")
     .eq("id", leadId)
     .eq("coach_id", coachId)
     .maybeSingle();
@@ -47,6 +47,23 @@ export async function checkReengageEligible(
   // re-entered a fresh sequence, stop nudging.
   if (!lead) return { eligible: false, reason: "lead_missing" };
   if (lead.status !== "replied") return { eligible: false, reason: `status:${lead.status}` };
+  // A dead or opted-out address is never nudged (G-065).
+  if (lead.bounced) return { eligible: false, reason: "bounced" };
+  if (lead.do_not_contact) return { eligible: false, reason: "do_not_contact" };
+
+  // Silence means the coach wrote last and the lead went quiet. If the newest
+  // email is the lead's own (the reply draft failed, or the coach answered
+  // outside the app), the lead is the one waiting: no "you've gone quiet".
+  const { data: lastEmail } = await adminClient
+    .from("email_events")
+    .select("event_type")
+    .eq("lead_id", leadId)
+    .eq("coach_id", coachId)
+    .in("event_type", ["sent", "received"])
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (lastEmail?.event_type === "received") return { eligible: false, reason: "awaiting_coach" };
 
   // If a standalone draft is still pending, the ball is in the coach's court
   // (they haven't sent their reply / the previous nudge yet). Don't pile another

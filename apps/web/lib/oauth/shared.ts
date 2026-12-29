@@ -4,6 +4,7 @@ import {
   type CalendarProviderId,
   type CalendarProviderConfig,
   buildOAuthRedirectUri,
+  getCalendarProvider,
 } from "@/lib/calendar/providers";
 
 // ---------------------------------------------------------------------------
@@ -28,9 +29,13 @@ function stateSecret(): string {
   return s;
 }
 
+// `typ` keeps a review link or another kind of state (same format, maybe the
+// same fallback secret) from passing as a calendar state (G-004).
+const STATE_TYP = "calendar_oauth";
+
 export function signOAuthState(payload: Omit<OAuthState, "t">): string {
   const full: OAuthState = { ...payload, t: Date.now() };
-  const encoded = Buffer.from(JSON.stringify(full)).toString("base64url");
+  const encoded = Buffer.from(JSON.stringify({ ...full, typ: STATE_TYP })).toString("base64url");
   const sig = createHmac("sha256", stateSecret()).update(encoded).digest("hex");
   return `${encoded}.${sig}`;
 }
@@ -52,9 +57,18 @@ export function verifyOAuthState(state: string): OAuthState | null {
   const b = Buffer.from(expected, "hex");
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as OAuthState;
-    if (Date.now() - parsed.t > 10 * 60 * 1000) return null;
-    return parsed;
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Partial<
+      Record<keyof OAuthState | "typ", unknown>
+    >;
+    if (parsed.typ !== STATE_TYP || typeof parsed.coachId !== "string" || !parsed.coachId) return null;
+    const provider = typeof parsed.provider === "string" ? getCalendarProvider(parsed.provider) : null;
+    if (!provider) return null;
+    if (typeof parsed.t !== "number" || !Number.isFinite(parsed.t)) return null;
+    const age = Date.now() - parsed.t;
+    if (age < -60_000 || age > 10 * 60 * 1000) return null;
+    const out: OAuthState = { coachId: parsed.coachId, provider: provider.id, t: parsed.t };
+    if (typeof parsed.returnTo === "string") out.returnTo = parsed.returnTo;
+    return out;
   } catch {
     return null;
   }

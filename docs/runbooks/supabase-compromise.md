@@ -56,7 +56,7 @@ at rest, assume the contents leaked:
 - Every coach's Gmail / Slack / calendar OAuth tokens — force reconnect.
 - Every provider API key — rotate per `key-leak.md` for each provider in
   parallel.
-- Every JWT secret (`JWT_REVIEW_SECRET`, `UNSUBSCRIBE_TOKEN_SECRET`) —
+- Every JWT secret (`JWT_REVIEW_SECRET`, `UNSUBSCRIBE_SECRET`) —
   rotate; existing tokens are invalidated and coaches see "link expired"
   on stale review URLs.
 

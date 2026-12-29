@@ -13,18 +13,23 @@ const state = {
   mode: "off" as string,
   leadStatus: "replied" as string,
   pendingCount: 0 as number,
+  bounced: false as boolean,
+  doNotContact: false as boolean,
+  lastEmailEvent: "sent" as string | null,
 };
 
 vi.mock("@/lib/supabase/admin", () => {
   const tableRow = (table: string): unknown => {
     if (table === "coaches") return { sequence_config: state.config, autonomous_mode: state.mode };
-    if (table === "leads") return { status: state.leadStatus };
+    if (table === "leads")
+      return { status: state.leadStatus, bounced: state.bounced, do_not_contact: state.doNotContact };
+    if (table === "email_events") return state.lastEmailEvent ? { event_type: state.lastEmailEvent } : null;
     return null;
   };
   const from = vi.fn((table: string) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test stub
     const chain: any = {};
-    for (const m of ["select", "update", "insert", "eq", "order", "limit", "is"]) {
+    for (const m of ["select", "update", "insert", "eq", "order", "limit", "is", "in"]) {
       chain[m] = vi.fn(() => chain);
     }
     chain.maybeSingle = vi.fn(async () => ({ data: tableRow(table), error: null }));
@@ -71,6 +76,9 @@ beforeEach(() => {
   state.mode = "off";
   state.leadStatus = "replied";
   state.pendingCount = 0;
+  state.bounced = false;
+  state.doNotContact = false;
+  state.lastEmailEvent = "sent";
   vi.mocked(adminClient.from).mockClear();
 });
 
@@ -166,5 +174,26 @@ describe("sequenceReengageHandler, silence-gated re-engagement", () => {
       attempt: 1,
       reason: "generate_failed:no_voice_model",
     });
+  });
+});
+
+describe("G-065 re-engagement measures silence from the lead's side", () => {
+  it("does not nudge when the lead's last email is still unanswered", async () => {
+    state.lastEmailEvent = "received";
+    const res = await invoke(makeStep());
+    expect(res).toMatchObject({ stopped: true, reason: "awaiting_coach" });
+    expect(mockGen).not.toHaveBeenCalled();
+  });
+  it("does not nudge a bounced address", async () => {
+    state.bounced = true;
+    const res = await invoke(makeStep());
+    expect(res).toMatchObject({ stopped: true, reason: "bounced" });
+    expect(mockGen).not.toHaveBeenCalled();
+  });
+  it("does not nudge a do-not-contact lead", async () => {
+    state.doNotContact = true;
+    const res = await invoke(makeStep());
+    expect(res).toMatchObject({ stopped: true, reason: "do_not_contact" });
+    expect(mockGen).not.toHaveBeenCalled();
   });
 });

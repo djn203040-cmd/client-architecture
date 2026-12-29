@@ -7,6 +7,8 @@ import nextTypescript from "eslint-config-next/typescript";
 // structure to JSON" — eslint-plugin-react closes the circle), which silently
 // took the no-console CI gate offline. Spreading the flat arrays needs no bridge.
 const eslintConfig = [
+  // OpenNext / wrangler build output (Cloudflare Workers).
+  { ignores: [".open-next/**", ".wrangler/**"] },
   ...nextCoreWebVitals,
   ...nextTypescript,
   {

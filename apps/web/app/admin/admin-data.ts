@@ -41,17 +41,38 @@ export async function fetchCoachRoster(): Promise<CoachRosterRow[]> {
 
   const ids = coaches.map((c) => c.id);
 
-  const [{ data: integs }, { data: leadCounts }, { data: seqCounts }, { data: usageRows }] =
-    await Promise.all([
-      adminClient
-        .from("integrations")
-        .select("coach_id, status, watch_expiry_at, provider")
-        .in("coach_id", ids)
-        .eq("provider", "gmail"),
-      adminClient.from("leads").select("coach_id").in("coach_id", ids),
-      adminClient.from("sequences").select("coach_id, status").in("coach_id", ids),
-      adminClient.rpc("coach_ai_usage_summary"),
-    ]);
+  // Counts come from the database per coach (head + exact count). Fetching
+  // rows and counting them in code stopped at PostgREST's 1000 row cap, so
+  // totals went silently wrong as volume grew (G-060). Demo leads from the
+  // onboarding tour are not counted.
+  const [{ data: integs }, leadCounts, seqCounts, { data: usageRows }] = await Promise.all([
+    adminClient
+      .from("integrations")
+      .select("coach_id, status, watch_expiry_at, provider")
+      .in("coach_id", ids)
+      .eq("provider", "gmail"),
+    Promise.all(
+      ids.map(async (id) => {
+        const { count } = await adminClient
+          .from("leads")
+          .select("id", { count: "exact", head: true })
+          .eq("coach_id", id)
+          .not("email", "like", "demo+%@sonorous.test");
+        return [id, count ?? 0] as const;
+      }),
+    ).then((rows) => new Map<string, number>(rows)),
+    Promise.all(
+      ids.map(async (id) => {
+        const { count } = await adminClient
+          .from("sequences")
+          .select("id", { count: "exact", head: true })
+          .eq("coach_id", id)
+          .eq("status", "active");
+        return [id, count ?? 0] as const;
+      }),
+    ).then((rows) => new Map<string, number>(rows)),
+    adminClient.rpc("coach_ai_usage_summary"),
+  ]);
 
   const usageByCoach = new Map<string, UsageSummaryRow>(
     ((usageRows as UsageSummaryRow[] | null) ?? []).map((u) => [u.coach_id, u]),
@@ -68,9 +89,8 @@ export async function fetchCoachRoster(): Promise<CoachRosterRow[]> {
       ...c,
       gmail_status: integ?.status ?? null,
       watch_expiry_at: integ?.watch_expiry_at ?? null,
-      lead_count: leadCounts?.filter((l) => l.coach_id === c.id).length ?? 0,
-      active_sequence_count:
-        seqCounts?.filter((s) => s.coach_id === c.id && s.status === "active").length ?? 0,
+      lead_count: leadCounts.get(c.id) ?? 0,
+      active_sequence_count: seqCounts.get(c.id) ?? 0,
       onboarding_completed_at: raw.onboarding_completed_at ?? null,
       onboarding_progress: raw.onboarding_progress ?? null,
       ai_cost_month: Number(usage?.month_cost ?? 0),

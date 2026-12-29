@@ -33,6 +33,7 @@ function makeBuilder(table: string) {
     op: "select" | "insert" | "update";
     filters: Record<string, unknown>;
     payload?: Record<string, unknown>;
+    list?: boolean;
   } = { table, op: "select", filters: {} };
 
   const resolve = () => {
@@ -63,7 +64,10 @@ function makeBuilder(table: string) {
         return { data: email ? { email } : null, error: null };
       }
       if (f.email) {
-        const lead = db.leadByEmail.get((f.email as string).toLowerCase());
+        const email = (f.email as string).toLowerCase();
+        const lead = db.leadByEmail.get(email);
+        // ilike lookups (G-025) read a list; the email is checked in code.
+        if (state.list) return { data: lead ? [{ ...lead, email }] : [], error: null };
         return { data: lead ?? null, error: null };
       }
     }
@@ -78,6 +82,7 @@ function makeBuilder(table: string) {
     insert(payload: Record<string, unknown>) { state.op = "insert"; state.payload = payload; return builder; },
     update(payload: Record<string, unknown>) { state.op = "update"; state.payload = payload; return builder; },
     eq(col: string, val: unknown) { state.filters[col] = val; return builder; },
+    ilike(col: string, val: string) { state.filters[col] = val.replace(/\\(.)/g, "$1"); state.list = true; return builder; },
     not() { return builder; },
     order() { return builder; },
     limit() { return builder; },
@@ -179,6 +184,24 @@ describe("processHistoryUpdate, reply detection", () => {
       event_type: "received",
       gmail_message_id: "inbound-1",
       lead_id: "l1",
+    });
+  });
+
+  it("stores the inbound RFC Message-ID so our reply threads on it (G-018)", async () => {
+    const msg = gmailMsg({
+      id: "inbound-1",
+      from: "Augusta <augusta@example.com>",
+      inReplyTo: "<sent-1@mail.gmail.com>",
+    });
+    msg.data.payload.headers.push({ name: "Message-ID", value: "<CAF999@mail.gmail.com>" });
+    mockMessagesGet.mockResolvedValue(msg);
+
+    await processHistoryUpdate("c1", "200");
+
+    expect(inboundInserts).toHaveLength(1);
+    expect(inboundInserts[0]).toMatchObject({
+      gmail_message_id: "inbound-1",
+      raw_payload: { rfc_message_id: "CAF999@mail.gmail.com" },
     });
   });
 
