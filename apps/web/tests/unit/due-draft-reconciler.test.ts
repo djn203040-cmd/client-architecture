@@ -51,6 +51,12 @@ function resolveRows(table: string, filters: Filter[]): Row[] {
   return [];
 }
 
+// G-024: the reconciler now runs the pre-send check per stranded draft; these
+// tests cover selection and recovery, so every draft passes the check here.
+vi.mock("@/inngest/functions/sequence-step", () => ({
+  runPreSendSafetyCheck: vi.fn(async () => null),
+}));
+
 vi.mock("@/lib/supabase/admin", () => {
   const from = vi.fn((table: string) => {
     const filters: Filter[] = [];
