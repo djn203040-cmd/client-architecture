@@ -17,7 +17,7 @@ scan_paths=(
 )
 
 # Glob exclusions
-EXCLUDE='\(tests/\|\.test\.\|\.spec\.\|node_modules\|\.next\|dist/\|coverage/\)'
+EXCLUDE='\(tests/\|\.test\.\|\.spec\.\|node_modules\|\.next\|\.open-next\|dist/\|coverage/\)'
 
 # --- Rule 1: unjustified `any` --------------------------------------------------
 echo "==> [1/4] scanning for unjustified ': any' types..."
