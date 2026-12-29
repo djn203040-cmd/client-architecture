@@ -11,9 +11,13 @@ const {
   mockRunPreSendSafetyCheck,
 } = vi.hoisted(() => {
   const mockSingle = vi.fn();
-  const mockEq = vi.fn(() => ({ single: mockSingle }));
-  const mockSelect = vi.fn(() => ({ eq: mockEq }));
-  const mockFrom = vi.fn(() => ({ select: mockSelect }));
+  // The timer re-reads coaches.autonomous_mode after waking (G-041), so the
+  // stub answers per table: drafts from mockSingle, the coach in Mode B.
+  const coachSingle = vi.fn(async () => ({ data: { autonomous_mode: "mode_b" } }));
+  const mockFrom = vi.fn((table: string) => {
+    const single = table === "coaches" ? coachSingle : mockSingle;
+    return { select: vi.fn(() => ({ eq: vi.fn(() => ({ single })) })) };
+  });
   const mockApproveDraftAtomic = vi.fn();
   const mockRunPreSendSafetyCheck = vi.fn();
   return { mockSingle, mockFrom, mockApproveDraftAtomic, mockRunPreSendSafetyCheck };

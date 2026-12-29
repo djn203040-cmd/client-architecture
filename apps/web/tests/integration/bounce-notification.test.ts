@@ -56,6 +56,13 @@ vi.mock("@/lib/supabase/admin", () => ({
           update: vi.fn().mockReturnThis(),
           eq: vi.fn().mockReturnThis(),
           in: vi.fn().mockResolvedValue({ data: null, error: null }),
+          // Case-insensitive lead lookup (G-091): ilike, order, limit.
+          ilike: vi.fn().mockReturnThis(),
+          order: vi.fn().mockReturnThis(),
+          limit: vi.fn().mockResolvedValue({
+            data: [{ id: "lead-1", status: "active", email: "alice@test.com", name: "Alice" }],
+            error: null,
+          }),
           maybeSingle: vi.fn().mockResolvedValue({
             data: { id: "lead-1", status: "active", email: "alice@test.com", name: "Alice" },
             error: null,
@@ -68,6 +75,8 @@ vi.mock("@/lib/supabase/admin", () => ({
         insert: vi.fn().mockResolvedValue({ data: null, error: null }),
         eq: vi.fn().mockReturnThis(),
         in: vi.fn().mockResolvedValue({ data: null, error: null }),
+        // Bounce dedup lookup (G-089): no earlier event for this message.
+        limit: vi.fn().mockResolvedValue({ data: [], error: null }),
         maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
         single: vi.fn().mockResolvedValue({ data: null, error: null }),
       };

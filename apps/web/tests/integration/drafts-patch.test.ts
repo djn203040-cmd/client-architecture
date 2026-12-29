@@ -232,9 +232,14 @@ describe("PATCH /api/drafts/[id]", () => {
   it("writes draft_edits row on body-only edit", async () => {
     mockAuth(COACH_ID);
     const insertMock = vi.fn().mockResolvedValue({ error: null });
-    const updateMock = vi.fn().mockReturnValue({
-      eq: vi.fn().mockResolvedValue({ error: null }),
-    });
+    // The edit is a status-guarded update (G-020): eq id, eq coach_id, in
+    // open statuses, select the changed row. The pending draft matches.
+    const updateChain = {
+      eq: vi.fn(() => updateChain),
+      in: vi.fn(() => updateChain),
+      select: vi.fn().mockResolvedValue({ data: [{ id: DRAFT_ID }], error: null }),
+    };
+    const updateMock = vi.fn().mockReturnValue(updateChain);
     mockAdminClient.from.mockImplementation((table: string) => {
       if (table === "draft_edits") return { insert: insertMock };
       if (table === "drafts") {
