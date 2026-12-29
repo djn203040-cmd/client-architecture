@@ -8,7 +8,10 @@ import {
   DRAFT_SCHEDULED_SEND,
 } from "@client/shared/constants/events";
 import { runPreSendSafetyCheck } from "./sequence-step";
-import { generateTouchpointDraft } from "@/lib/sequences/generate-touchpoint";
+import {
+  generateTouchpointDraft,
+  type GenerateTouchpointResult,
+} from "@/lib/sequences/generate-touchpoint";
 
 // A touchpoint's draft is generated this far ahead of its fixed send time, giving
 // the coach a review window. The send still fires at the cadence time regardless
@@ -124,17 +127,25 @@ export const sequenceNoShow = inngest.createFunction(
         return { cancelled: true, reason: blocked };
       }
 
-      const generated = await step.run(`generate-touchpoint-${i}`, () =>
-        generateTouchpointDraft({
-          coachId,
-          leadId,
-          sequenceId,
-          touchpointIndex: i + 1,
-          totalTouchpoints,
-          track: "no_show",
-          scheduledSendAt,
-        })
-      );
+      // G-068: a temporary AI error is re-thrown inside the step so Inngest
+      // retries it; once the retries are used up, skip this touchpoint as
+      // before instead of failing the whole sequence.
+      let generated: GenerateTouchpointResult;
+      try {
+        generated = await step.run(`generate-touchpoint-${i}`, () =>
+          generateTouchpointDraft({
+            coachId,
+            leadId,
+            sequenceId,
+            touchpointIndex: i + 1,
+            totalTouchpoints,
+            track: "no_show",
+            scheduledSendAt,
+          })
+        );
+      } catch {
+        generated = { ok: false, reason: "ai_error_retries_exhausted" };
+      }
 
       if (generated.ok) {
         // Hand the draft to its own scheduled-send timer, which owns the actual

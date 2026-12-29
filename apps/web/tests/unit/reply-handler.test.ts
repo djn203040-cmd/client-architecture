@@ -214,3 +214,12 @@ describe("replyHandlerFn, G-013 manual ladder", () => {
     }
   });
 });
+
+describe("replyHandlerFn, G-068 retries exhausted", () => {
+  it("ends cleanly with no draft when generation still fails after the retries", async () => {
+    mockGen.mockRejectedValue(Object.assign(new Error("overloaded"), { status: 529 }));
+    const step = makeStep();
+    await expect(invoke(step)).resolves.toMatchObject({ ok: true, draftGenerated: false });
+    expect(step.sendEvent).not.toHaveBeenCalled();
+  });
+});

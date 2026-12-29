@@ -8,7 +8,10 @@ import {
   DRAFT_SCHEDULED_SEND,
 } from "@client/shared/constants/events";
 import { runPreSendSafetyCheck } from "./sequence-step";
-import { generateTouchpointDraft } from "@/lib/sequences/generate-touchpoint";
+import {
+  generateTouchpointDraft,
+  type GenerateTouchpointResult,
+} from "@/lib/sequences/generate-touchpoint";
 
 // Generate each touchpoint's draft this far ahead of its fixed send time.
 const GENERATE_LEAD_MS = 24 * 60 * 60 * 1000;
@@ -129,17 +132,25 @@ export const sequenceCallCompleted = inngest.createFunction(
         return { cancelled: true, reason: blocked };
       }
 
-      const generated = await step.run(`generate-touchpoint-${i}`, () =>
-        generateTouchpointDraft({
-          coachId,
-          leadId,
-          sequenceId,
-          touchpointIndex: i + 1,
-          totalTouchpoints,
-          track: "call_completed",
-          scheduledSendAt,
-        })
-      );
+      // G-068: a temporary AI error is re-thrown inside the step so Inngest
+      // retries it; once the retries are used up, skip this touchpoint as
+      // before instead of failing the whole sequence.
+      let generated: GenerateTouchpointResult;
+      try {
+        generated = await step.run(`generate-touchpoint-${i}`, () =>
+          generateTouchpointDraft({
+            coachId,
+            leadId,
+            sequenceId,
+            touchpointIndex: i + 1,
+            totalTouchpoints,
+            track: "call_completed",
+            scheduledSendAt,
+          })
+        );
+      } catch {
+        generated = { ok: false, reason: "ai_error_retries_exhausted" };
+      }
 
       if (generated.ok) {
         await step.sendEvent(`schedule-send-${i}`, {

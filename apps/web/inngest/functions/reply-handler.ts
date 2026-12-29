@@ -104,9 +104,16 @@ export async function replyHandlerFn({
   // generateTouchpointDraft). Do the same here so a reply actually produces a
   // draft instead of firing a dead event. The AI engine applies the 'replied'
   // state framing (D-14). step.run is memoized/idempotent on retry.
-  const generated = await step.run("generate-reply-draft", () =>
-    generateReplyDraft({ coachId, leadId, messageId, threadId }),
-  );
+  // G-068: a temporary AI error is re-thrown inside the step so Inngest retries
+  // it; once the retries are used up, end as "no draft" like other failures.
+  let generated: Awaited<ReturnType<typeof generateReplyDraft>>;
+  try {
+    generated = await step.run("generate-reply-draft", () =>
+      generateReplyDraft({ coachId, leadId, messageId, threadId }),
+    );
+  } catch {
+    generated = { ok: false, reason: "ai_error_retries_exhausted" };
+  }
 
   // D-16 step 5: Route the draft per the coach's autonomous mode. A reply draft
   // is standalone (no scheduled-send timer of its own), so the routing that the

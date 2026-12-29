@@ -229,3 +229,26 @@ describe.each([
     expect(lostWrites()).toHaveLength(0);
   });
 });
+
+describe.each([
+  ["call completed", callCompleted],
+  ["no-show", noShow],
+])("%s sequence, G-068 retries exhausted", (_label, fn) => {
+  it("moves on to the next touchpoint when generation still fails after the retries", async () => {
+    state.config = { call_completed_delays: [1, 2], no_show_delays: [1, 2] };
+    mockGen
+      .mockRejectedValueOnce(Object.assign(new Error("overloaded"), { status: 529 }))
+      .mockResolvedValueOnce({
+        ok: true,
+        draftId: "d2",
+        leadName: "Lead",
+        status: "pending",
+        confidenceLevel: "high",
+        autonomousMode: "off",
+      });
+    const step = makeStep();
+    await expect(run(fn, step)).resolves.toMatchObject({ completed: true });
+    expect(mockGen).toHaveBeenCalledTimes(2);
+    state.config = { call_completed_delays: [1], no_show_delays: [1] };
+  });
+});

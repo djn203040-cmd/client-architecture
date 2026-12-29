@@ -1,5 +1,6 @@
 import "server-only";
 import { adminClient } from "@/lib/supabase/admin";
+import { isRetryableAiError } from "@/lib/drafts/ai-errors";
 import { decryptTranscript } from "@/lib/crypto/transcript-cipher";
 import { VoiceProfileSchema, coerceSalesToolkit, coerceLanguage } from "@client/shared/validators";
 import type { TLeadStatus } from "@client/shared/types";
@@ -126,6 +127,8 @@ export async function generateTouchpointDraft(
       coach.name,
     );
   } catch (err) {
+    // G-068: let a temporary provider error fail the step so Inngest retries it.
+    if (isRetryableAiError(err)) throw err;
     console.error("[generateTouchpointDraft] AI generation failed", {
       leadId,
       touchpointIndex,
