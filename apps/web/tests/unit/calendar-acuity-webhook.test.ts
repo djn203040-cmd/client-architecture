@@ -5,19 +5,17 @@ import { createHmac } from "crypto";
 // G-074: the Acuity receiver must read Acuity's form encoded body, fetch the
 // appointment with the coach's token, and never crash on what it receives.
 
-const { rpc, processCalendarEvent } = vi.hoisted(() => ({
+const { rpc, processCalendarEvent, coachRow } = vi.hoisted(() => ({
   rpc: vi.fn(),
   processCalendarEvent: vi.fn(),
+  coachRow: { id: "coach-1", active_calendar_provider: "acuity" as string | null },
 }));
 
 vi.mock("@/lib/supabase/admin", () => {
   const coachQuery = {
     select: () => coachQuery,
     eq: () => coachQuery,
-    maybeSingle: async () => ({
-      data: { id: "coach-1", active_calendar_provider: "acuity" },
-      error: null,
-    }),
+    maybeSingle: async () => ({ data: coachRow, error: null }),
   };
   return {
     adminClient: {
@@ -53,6 +51,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   process.env.ACUITY_API_KEY = API_KEY;
   vi.stubGlobal("fetch", fetchMock);
+  coachRow.active_calendar_provider = "acuity";
   rpc.mockResolvedValue({ data: { access_token: "coach-token" }, error: null });
   fetchMock.mockResolvedValue(
     new Response(
@@ -119,5 +118,13 @@ describe("POST /api/webhooks/calendar/acuity", () => {
       body: "action=scheduled&id=4711",
     });
     expect((await POST(req)).status).toBe(401);
+  });
+
+  it("drops events from a calendar the coach switched away from (G-077)", async () => {
+    coachRow.active_calendar_provider = "calendly";
+    const res = await POST(post("action=scheduled&id=4711"));
+    expect(res.status).toBe(200);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(processCalendarEvent).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,5 @@
 import "server-only";
-import { adminClient } from "@/lib/supabase/admin";
+import { checkCalendarReceiver } from "@/lib/calendar/active-provider";
 import {
   verifyAcuitySignature,
   normalizeAcuityPayload,
@@ -41,9 +41,12 @@ export async function POST(request: Request) {
   );
   if (!tokenOk) return new Response("Unauthorized", { status: 401 });
 
-  // Verify coach exists (T-07-01)
-  const { data: coach } = await adminClient.from("coaches").select("id").eq("id", coachId).maybeSingle();
-  if (!coach) return new Response("Coach not found", { status: 400 });
+  // Verify coach exists (T-07-01) and that this is the coach's active
+  // calendar (G-077): a switched or disconnected calendar's events are
+  // acknowledged and dropped so the provider stops retrying.
+  const receiver = await checkCalendarReceiver(coachId, "acuity");
+  if (receiver === "no_coach") return new Response("Coach not found", { status: 400 });
+  if (receiver === "inactive") return new Response("OK", { status: 200 });
 
   // Acuity posts form encoded bodies (G-074); unreadable bodies are ignored
   // with a 200 so Acuity does not retry them forever.
