@@ -4,7 +4,7 @@ import type { NextRequest } from "next/server";
 // G-020: edit, regenerate and cancel must only work on a draft that has not
 // gone out: pending or held (regenerate also from error, a failed generation).
 
-const state = { draftStatus: "pending" as string };
+const state = { draftStatus: "pending" as string, demo: false };
 
 type Op = {
   table: string;
@@ -51,6 +51,7 @@ function makeClient() {
             body: "old",
             subject: "subj",
             touchpoint_index: 1,
+            generation_context: state.demo ? { demo: true } : null,
           };
         if (table === "leads") return { id: "l1", name: "Lead", status: "in_sequence" };
         if (table === "coaches") return { voice_model: null, name: "Coach" };
@@ -79,6 +80,7 @@ vi.mock("@/lib/drafts/approve-atomic", () => ({
   holdDraftAtomic: vi.fn(),
 }));
 vi.mock("@/inngest/client", () => ({ inngest: { send: vi.fn(async () => ({ ids: [] })) } }));
+vi.mock("@/lib/onboarding/demo-approve", () => ({ markDemoDraftSent: vi.fn(async () => ({ ok: true })) }));
 vi.mock("@/inngest/functions/sequence-step", () => ({ runPreSendSafetyCheck: vi.fn(async () => null) }));
 vi.mock("@/lib/slack/sync-draft-message", () => ({ syncSlackDraftMessage: vi.fn(async () => undefined) }));
 vi.mock("@/lib/security/ratelimit", () => ({
@@ -93,6 +95,9 @@ vi.mock("next/server", async (orig) => {
 
 import { PATCH } from "@/app/api/drafts/[id]/route";
 import { POST as REGENERATE } from "@/app/api/drafts/[id]/regenerate/route";
+import { approveDraftAtomic } from "@/lib/drafts/approve-atomic";
+import { markDemoDraftSent } from "@/lib/onboarding/demo-approve";
+import { inngest } from "@/inngest/client";
 
 function patch(body: unknown) {
   const req = { json: async () => body } as unknown as NextRequest;
@@ -108,6 +113,9 @@ const editLogs = () => ops.filter((o) => o.table === "draft_edits" && o.op === "
 beforeEach(() => {
   ops.length = 0;
   state.draftStatus = "pending";
+  state.demo = false;
+  vi.mocked(approveDraftAtomic).mockClear();
+  vi.mocked(inngest.send).mockClear();
 });
 
 describe("G-020 draft status guards", () => {
@@ -149,5 +157,17 @@ describe("G-020 draft status guards", () => {
     for (const w of toGenerating) {
       expect(w.filters).toContainEqual(["in", "status", ["pending", "held", "error"]]);
     }
+  });
+});
+
+describe("G-050 demo draft approve from the dashboard", () => {
+  it("completes the tour draft without the approve or send path", async () => {
+    state.demo = true;
+    const res = await patch({ status: "approved" });
+    expect(res.status).toBe(200);
+    expect(approveDraftAtomic).not.toHaveBeenCalled();
+    const sent = vi.mocked(inngest.send).mock.calls.map(([e]) => (e as { name: string }).name);
+    expect(sent).not.toContain("draft/send_via_gmail");
+    expect(markDemoDraftSent).toHaveBeenCalledWith({ coachId: "coach-1", draftId: "d1", leadId: "l1" });
   });
 });

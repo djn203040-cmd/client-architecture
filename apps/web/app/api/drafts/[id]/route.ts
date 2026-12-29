@@ -10,6 +10,7 @@ import {
 import { inngest } from "@/inngest/client";
 import { runPreSendSafetyCheck } from "@/inngest/functions/sequence-step";
 import { syncSlackDraftMessage } from "@/lib/slack/sync-draft-message";
+import { markDemoDraftSent } from "@/lib/onboarding/demo-approve";
 
 const BodySchema = z
   .object({
@@ -50,7 +51,7 @@ export async function PATCH(
 
   const { data: draft } = await adminClient
     .from("drafts")
-    .select("id, coach_id, lead_id, sequence_id, status, body, subject")
+    .select("id, coach_id, lead_id, sequence_id, status, body, subject, generation_context")
     .eq("id", id)
     .maybeSingle();
   if (!draft) return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -93,6 +94,21 @@ export async function PATCH(
 
   // Status transitions
   if (status === "approved") {
+    // G-050: the onboarding tour asks the coach to approve its demo draft. It
+    // goes to a fake address, so complete it without the send path.
+    const ctx = draft.generation_context as Record<string, unknown> | null;
+    if (ctx?.["demo"] === true) {
+      const done = await markDemoDraftSent({
+        coachId: draft.coach_id,
+        draftId: draft.id,
+        leadId: draft.lead_id,
+      });
+      if (!done.ok) {
+        return NextResponse.json({ ok: false, reason: "demo_update_failed" }, { status: 500 });
+      }
+      return NextResponse.json({ ok: true, new_status: "sent" });
+    }
+
     // Sequence-driven drafts run the pre-send safety check (terminal lead / DNC /
     // inactive sequence). Standalone drafts (sequence_id=null, generated ad-hoc
     // from the lead profile, #41) have no sequence to gate against; the lead's
