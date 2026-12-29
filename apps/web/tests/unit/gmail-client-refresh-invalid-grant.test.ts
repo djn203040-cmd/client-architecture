@@ -21,6 +21,8 @@ vi.mock("@/lib/supabase/admin", () => {
     for (const m of ["select", "update", "insert", "eq"]) {
       chain[m] = vi.fn(() => chain);
     }
+    // The client reads integrations.status first (G-003): report connected.
+    chain.maybeSingle = vi.fn(async () => ({ data: { status: "connected" }, error: null }));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- thenable stub
     chain.then = (resolve: any) => resolve({ data: null, error: null });
     return chain;
@@ -126,6 +128,7 @@ describe("getGmailClientForCoach, refresh-path invalid_grant self-heal (#55)", (
     sendMock.mockRejectedValueOnce(rateLimit);
 
     const gmail = await getGmailClientForCoach("coach-57");
+    mockFrom.mockClear(); // ignore the status read that building the client does (G-003)
 
     await expect(
       gmail.users.messages.send({ userId: "me", requestBody: { raw: "x" } }),
@@ -140,6 +143,7 @@ describe("getGmailClientForCoach, refresh-path invalid_grant self-heal (#55)", (
     sendMock.mockResolvedValueOnce({ data: { id: "m1", threadId: "t1" } });
 
     const gmail = await getGmailClientForCoach("coach-58");
+    mockFrom.mockClear(); // ignore the status read that building the client does (G-003)
     const result = await gmail.users.messages.send({
       userId: "me",
       requestBody: { raw: "x" },

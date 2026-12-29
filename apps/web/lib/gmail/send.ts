@@ -1,6 +1,6 @@
 import "server-only";
 import { adminClient } from "@/lib/supabase/admin";
-import { getGmailClientForCoach } from "./client";
+import { getGmailClientForCoach, isGmailConnected } from "./client";
 import { extractHeader } from "./thread";
 import { injectTrackingPixel } from "@/lib/email/template";
 
@@ -130,7 +130,8 @@ export type SendSkip =
   | "already_sent"
   | "not_sendable"
   | "no_lead_email"
-  | "claimed_by_another_send";
+  | "claimed_by_another_send"
+  | "gmail_not_connected";
 
 export interface SendContext {
   draftId: string;
@@ -211,6 +212,10 @@ export async function loadSendContext(
   if (!(SENDABLE_STATUSES as readonly string[]).includes(draft.status)) {
     return { skip: "not_sendable" };
   }
+  // G-003: skip before the draft is claimed, so a disconnected coach's approved
+  // draft stays `approved` instead of being parked in `sending` by a send that
+  // the Gmail client then refuses.
+  if (!(await isGmailConnected(coachId))) return { skip: "gmail_not_connected" };
 
   const { data: lead } = await adminClient
     .from("leads")

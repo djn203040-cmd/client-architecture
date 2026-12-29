@@ -32,7 +32,10 @@ function makeBuilder(table: string) {
 vi.mock("@/lib/supabase/admin", () => ({
   adminClient: { from: (t: string) => makeBuilder(t) },
 }));
-vi.mock("@/lib/gmail/client", () => ({ getGmailClientForCoach: vi.fn() }));
+vi.mock("@/lib/gmail/client", () => ({
+  getGmailClientForCoach: vi.fn(),
+  isGmailConnected: vi.fn(async () => true),
+}));
 
 import { loadSendContext } from "@/lib/gmail/send";
 
