@@ -3,6 +3,7 @@ import { adminClient } from "@/lib/supabase/admin";
 import { getGmailClientForCoach } from "./client";
 import { extractHeader, extractBody } from "./thread";
 import { isBounceMessage } from "./bounce-detector";
+import { escapeLike, normalizeEmail } from "./address";
 import type { gmail_v1 } from "googleapis";
 import { LEAD_REPLIED, LEAD_BOUNCED } from "@client/shared/constants/events";
 // NO Inngest import, this module has no side effects beyond DB writes
@@ -47,11 +48,6 @@ function isAutoReplyMessage(headers: Array<{ name?: string | null; value?: strin
   return ["auto_reply", "bulk", "junk", "list"].includes(precedence);
 }
 
-/** Escape LIKE wildcards so user controlled text matches only itself. */
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
-}
-
 /**
  * The coach's lead for a sender address, case-insensitive (G-025). Lead emails
  * are stored as typed ("Anna@X.dk") while the sender is lowercased. ILIKE with
@@ -70,7 +66,7 @@ async function findLeadBySender(
     .ilike("email", escapeLike(senderEmail))
     .limit(20);
   const matches = (data ?? []).filter(
-    (l) => typeof l.email === "string" && l.email.trim().toLowerCase() === senderEmail,
+    (l) => typeof l.email === "string" && normalizeEmail(l.email) === senderEmail,
   );
   const lead = matches.find((l) => l.status === "in_sequence") ?? matches[0];
   return lead ? { id: lead.id, status: lead.status } : null;
@@ -127,9 +123,23 @@ async function recordInbound(args: {
 /**
  * Sets up Gmail Pub/Sub watch for a coach. Called at Gmail connection + renewed every 6 days.
  * GMAIL-004, HEALTH-005
+ *
+ * G-061: also records the connected account's own address (lowercased) in
+ * integrations.external_account_id, which is what Gmail pushes carry and how
+ * the push route finds the coach, and stores the watch's historyId as the
+ * history baseline when there is none yet or the coach connected a different
+ * account. A renewal on the same account keeps the existing baseline, so no
+ * history between runs is skipped. `connecting` marks a fresh OAuth connect:
+ * an older row without a recorded address is then treated as a new account.
  */
-export async function setupGmailWatch(coachId: string): Promise<void> {
+export async function setupGmailWatch(
+  coachId: string,
+  opts: { connecting?: boolean } = {},
+): Promise<void> {
   const gmail = await getGmailClientForCoach(coachId);
+  const profile = await gmail.users.getProfile({ userId: "me" });
+  const accountEmail = profile.data.emailAddress ? normalizeEmail(profile.data.emailAddress) : null;
+
   const response = await gmail.users.watch({
     userId: "me",
     requestBody: {
@@ -139,11 +149,32 @@ export async function setupGmailWatch(coachId: string): Promise<void> {
     },
   });
 
+  const { data: integration } = await adminClient
+    .from("integrations")
+    .select("metadata, external_account_id")
+    .eq("coach_id", coachId)
+    .eq("provider", "gmail")
+    .maybeSingle();
+
+  const meta = (integration?.metadata ?? null) as { last_history_id?: string } | null;
+  const previousAccount = integration?.external_account_id ?? null;
+  const accountChanged =
+    accountEmail !== null &&
+    previousAccount !== accountEmail &&
+    (previousAccount !== null || opts.connecting === true);
+  const watchHistoryId = response.data.historyId ?? null;
+  const newBaseline =
+    watchHistoryId && (!meta?.last_history_id || accountChanged) ? watchHistoryId : null;
+
   // expiration is milliseconds since epoch (string)
   const expiry = new Date(Number(response.data.expiration));
   await adminClient
     .from("integrations")
-    .update({ watch_expiry_at: expiry.toISOString() })
+    .update({
+      watch_expiry_at: expiry.toISOString(),
+      ...(accountEmail ? { external_account_id: accountEmail } : {}),
+      ...(newBaseline ? { metadata: { ...(meta ?? {}), last_history_id: newBaseline } } : {}),
+    })
     .eq("coach_id", coachId)
     .eq("provider", "gmail");
 }

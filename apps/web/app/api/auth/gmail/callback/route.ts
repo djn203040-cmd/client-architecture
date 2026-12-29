@@ -111,10 +111,12 @@ export async function GET(request: Request) {
   }).eq("coach_id", coachId).eq("provider", "gmail");
 
   // 5. G-063: start the Pub/Sub watch now, so replies are seen from the first
-  // minute instead of after the next daily renewal run. A failure here must not
-  // undo the connection; the daily gmail-watch run retries it.
+  // minute instead of after the next daily renewal run. It also records the
+  // connected Gmail address pushes are routed by and the history baseline
+  // (G-061). A failure here must not undo the connection; the daily
+  // gmail-watch run retries it.
   try {
-    await setupGmailWatch(coachId);
+    await setupGmailWatch(coachId, { connecting: true });
   } catch (err) {
     console.error("[gmail-callback] starting the Gmail watch failed", {
       coachId,

@@ -131,7 +131,7 @@ describe("Gmail OAuth callback (G-063)", () => {
 
     const res = await gmailCallback(new Request(url));
 
-    expect(mockSetupWatch).toHaveBeenCalledWith("c1");
+    expect(mockSetupWatch).toHaveBeenCalledWith("c1", { connecting: true });
     expect(res.headers.get("location")).toContain("connected=gmail");
   });
 
