@@ -89,7 +89,8 @@ export function buildRawEmail(params: BuildRawEmailParams): string {
   // premise. Opt-out is handled via reply / dashboard DNC instead. (#41 / §2.6)
   const headers = [
     `To: ${toHeader}`,
-    `Subject: ${encodeHeaderWord(subject)}`,
+    // Line breaks flattened so a subject can never start a new header (G-090).
+    `Subject: ${encodeHeaderWord(subject.replace(/[\r\n]+/g, " ").trim())}`,
   ];
   if (inReplyTo) {
     const ref = inReplyTo.startsWith("<") ? inReplyTo : `<${inReplyTo}>`;
